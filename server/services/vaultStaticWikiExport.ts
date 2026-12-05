@@ -32,6 +32,15 @@ async function loadStaticFlowPlayerAssets(): Promise<{ js: Buffer; css: Buffer }
   }
 }
 
+async function loadStaticMermaidPlayerAsset(): Promise<Buffer | null> {
+  try {
+    return await readFile(join(process.cwd(), 'server/assets/static-mermaid-player.js'));
+  } catch {
+    logger.warn('static-mermaid-player asset missing — run pnpm build:static-mermaid-player');
+    return null;
+  }
+}
+
 /** Interactive React Flow host for static wiki pages (Run included). */
 function flowPlayerEmbedHtml(opts: {
   key: string;
@@ -436,6 +445,30 @@ article.page {
   border: 1px solid var(--border);
   background: #fff;
 }
+.synapse-md-preview .synapse-mermaid-static,
+.synapse-md-preview .synapse-mermaid {
+  margin: 0.85rem 0;
+  padding: 0.75rem;
+  border: 1px solid var(--border);
+  border-radius: 0.65rem;
+  background: var(--panel);
+  overflow: auto;
+}
+.synapse-md-preview .synapse-mermaid-static svg,
+.synapse-md-preview .synapse-mermaid svg {
+  max-width: 100%;
+  height: auto;
+  display: block;
+}
+.synapse-md-preview .synapse-mermaid-error {
+  color: var(--muted);
+  font-family: var(--font-sans);
+  font-size: 0.875rem;
+}
+.synapse-md-preview pre.synapse-mermaid-source {
+  /* Hidden until the client player replaces them; keep for no-JS fallback. */
+  margin: 0.85rem 0;
+}
 .synapse-md-preview details.synapse-fold {
   margin: 0.85rem 0;
   border: 1px solid var(--border);
@@ -524,17 +557,26 @@ function wrapPage(opts: {
   navHtml: string;
   activeId: number | null;
   includeFlowPlayer?: boolean;
+  includeMermaidPlayer?: boolean;
 }): string {
   const indexHref = relativeFrom(opts.pagePath, 'index.html');
   const cssHref = relativeFrom(opts.pagePath, 'assets/wiki.css');
   const flowCss = relativeFrom(opts.pagePath, 'assets/static-flow-player.css');
   const flowJs = relativeFrom(opts.pagePath, 'assets/static-flow-player.js');
+  const mermaidJs = relativeFrom(opts.pagePath, 'assets/static-mermaid-player.js');
   const flowHead = opts.includeFlowPlayer
     ? `\n<link rel="stylesheet" href="${escapeHtml(flowCss)}" />`
     : '';
-  const flowScript = opts.includeFlowPlayer
-    ? `\n<script src="${escapeHtml(flowJs)}" defer></script>`
-    : '';
+  const extraScripts = [
+    opts.includeFlowPlayer
+      ? `<script src="${escapeHtml(flowJs)}" defer></script>`
+      : '',
+    opts.includeMermaidPlayer
+      ? `<script src="${escapeHtml(mermaidJs)}" defer></script>`
+      : '',
+  ]
+    .filter(Boolean)
+    .join('\n');
   return `<!DOCTYPE html>
 <html lang="en">
 <head>
@@ -560,7 +602,8 @@ ${opts.navHtml || '<p class="nav-empty">No notes</p>'}
 ${opts.bodyHtml}
     </article>
   </div>
-</div>${flowScript}
+</div>
+${extraScripts}
 </body>
 </html>
 `;
@@ -661,43 +704,26 @@ function polishStaticHtml(
   return out;
 }
 
-async function replaceMermaidWithImages(
-  html: string,
-  pagePath: string,
-  zip: JSZip,
-  counter: { n: number }
-): Promise<string> {
-  const { renderMermaidPngForDocx } = await import('./mermaidDocxRender');
-  // Match Synapse mermaid source blocks and plain language-mermaid fences.
+/**
+ * Keep Mermaid as source blocks for the offline client player (same look as the app).
+ * Returns whether any diagram was found so the page can load the player script.
+ */
+function prepareMermaidForClientRender(html: string): { html: string; found: boolean } {
   const re =
     /<pre\b[^>]*\bclass="[^"]*\b(?:synapse-mermaid-source|language-mermaid)\b[^"]*"[^>]*>[\s\S]*?<code\b[^>]*>([\s\S]*?)<\/code>[\s\S]*?<\/pre>|<pre\b[^>]*>\s*<code\b[^>]*\bclass="[^"]*\blanguage-mermaid\b[^"]*"[^>]*>([\s\S]*?)<\/code>\s*<\/pre>/gi;
   const matches = [...html.matchAll(re)];
-  if (!matches.length) return html;
+  if (!matches.length) return { html, found: false };
 
   let out = html;
   for (const match of matches) {
     const full = match[0];
     const source = decodeBasicEntities(match[1] || match[2] || '').trim();
     if (!source) continue;
-    const rendered = await renderMermaidPngForDocx(source);
-    if (!rendered) {
-      logger.warn('Static wiki Mermaid PNG failed; leaving source stub', {
-        preview: source.slice(0, 80),
-      });
-      out = out.split(full).join(
-        `<div class="board-stub">Mermaid diagram (could not render).<pre>${escapeHtml(source)}</pre></div>`
-      );
-      continue;
-    }
-    counter.n += 1;
-    const rel = `media/diagram-${counter.n}.png`;
-    zip.file(rel, rendered.png);
-    const src = relativeFrom(pagePath, rel);
-    out = out.split(full).join(
-      `<img class="synapse-diagram" src="${escapeHtml(src)}" alt="Diagram" />`
-    );
+    // Normalize to the class the static player looks for.
+    const block = `<pre class="synapse-mermaid-source"><code class="language-mermaid">${escapeHtml(source)}</code></pre>`;
+    out = out.split(full).join(block);
   }
-  return out;
+  return { html: out, found: true };
 }
 
 export type StaticWikiExportOptions = {
@@ -793,6 +819,10 @@ export async function exportVaultStaticWiki(
     zip.file('assets/static-flow-player.js', flowPlayerAssets.js);
     zip.file('assets/static-flow-player.css', flowPlayerAssets.css);
   }
+  const mermaidPlayerJs = await loadStaticMermaidPlayerAsset();
+  if (mermaidPlayerJs) {
+    zip.file('assets/static-mermaid-player.js', mermaidPlayerJs);
+  }
 
   let imageCount = 0;
   for (const [mediaId, relPath] of mediaRelById) {
@@ -851,8 +881,6 @@ export async function exportVaultStaticWiki(
     return out;
   };
 
-  const diagramCounter = { n: 0 };
-
   for (const note of notes) {
     const id = Number(note.Id);
     const title = String(note.Title || 'Untitled');
@@ -868,6 +896,7 @@ export async function exportVaultStaticWiki(
 
     let bodyHtml: string;
     let includeFlowPlayer = false;
+    let includeMermaidPlayer = false;
     if (canvasKind === 'flow') {
       const json = boardJsonById.get(id);
       if (json && flowPlayerAssets) {
@@ -904,9 +933,9 @@ export async function exportVaultStaticWiki(
         embedState
       );
       includeFlowPlayer = embedState.needsFlowPlayer && !!flowPlayerAssets;
-      const beforeDiagrams = diagramCounter.n;
-      html = await replaceMermaidWithImages(html, pagePath, zip, diagramCounter);
-      imageCount += diagramCounter.n - beforeDiagrams;
+      const mermaidPrepared = prepareMermaidForClientRender(html);
+      html = mermaidPrepared.html;
+      includeMermaidPlayer = mermaidPrepared.found && !!mermaidPlayerJs;
       bodyHtml = `<h1>${escapeHtml(title)}</h1>\n${html}`;
     }
 
@@ -920,6 +949,7 @@ export async function exportVaultStaticWiki(
         navHtml,
         activeId: id,
         includeFlowPlayer,
+        includeMermaidPlayer,
       })
     );
   }

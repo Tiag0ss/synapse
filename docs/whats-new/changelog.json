@@ -99,6 +99,15 @@
         "Flow connections use smoothstep routing aligned to the handles you pick",
         "Set connection direction to forward, reverse, or bidirectional from the edge sidebar"
       ]
+    },
+    {
+      "version": "1.4.1",
+      "date": "2026-12-05",
+      "title": "Static wiki Mermaid renders in the browser",
+      "items": [
+        "Static wiki export embeds an offline Mermaid/ELK player so diagrams render like the app (no server PNG)",
+        "Docker image builds and ships static wiki player assets (`server/assets`)"
+      ]
     }
   ]
 }

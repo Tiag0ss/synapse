@@ -1,13 +1,15 @@
 {
   "name": "synapse",
-  "version": "1.4.0",
+  "version": "1.4.1",
   "private": true,
   "scripts": {
     "copy:excalidraw-assets": "node scripts/copy-excalidraw-assets.mjs",
     "build:static-flow-player": "node scripts/build-static-flow-player.mjs",
+    "build:static-mermaid-player": "node scripts/build-static-mermaid-player.mjs",
+    "build:static-wiki-players": "node scripts/build-static-flow-player.mjs && node scripts/build-static-mermaid-player.mjs",
     "postinstall": "node scripts/copy-excalidraw-assets.mjs",
     "dev": "tsx watch server/index.ts",
-    "build": "node scripts/copy-excalidraw-assets.mjs && node scripts/build-static-flow-player.mjs && next build && tsc -p server/tsconfig.json",
+    "build": "node scripts/copy-excalidraw-assets.mjs && pnpm build:static-wiki-players && next build && tsc -p server/tsconfig.json",
     "start": "NODE_ENV=production node dist/server/index.js",
     "lint": "eslint",
     "typecheck": "tsc -p server/tsconfig.json --noEmit",

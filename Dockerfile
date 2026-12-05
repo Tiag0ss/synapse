@@ -22,8 +22,12 @@ RUN pnpm install --frozen-lockfile --ignore-scripts
 
 COPY . .
 
-# Fonts for Excalidraw (normally postinstall); then build Next + server
-RUN node scripts/copy-excalidraw-assets.mjs && npx next build && npx tsc --project server/tsconfig.json
+# Fonts for Excalidraw (normally postinstall); static wiki players; then build Next + server
+RUN node scripts/copy-excalidraw-assets.mjs \
+  && node scripts/build-static-flow-player.mjs \
+  && node scripts/build-static-mermaid-player.mjs \
+  && npx next build \
+  && npx tsc --project server/tsconfig.json
 
 # Production image, copy all the files and run
 FROM base AS runner
@@ -42,6 +46,7 @@ RUN addgroup --system --gid 1001 nodejs && \
 COPY --from=builder /app/.next ./.next
 COPY --from=builder /app/dist ./dist
 COPY --from=builder /app/public ./public
+COPY --from=builder /app/server/assets ./server/assets
 COPY --from=builder /app/package.json ./package.json
 COPY --from=builder /app/pnpm-lock.yaml ./pnpm-lock.yaml
 COPY --from=builder /app/next.config.js ./next.config.js
