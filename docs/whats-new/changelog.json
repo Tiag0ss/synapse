@@ -86,6 +86,19 @@
         "Sequence-style participants for message docks between actors",
         "When pushing checkboxes to Myelin, skip tasks that are already done"
       ]
+    },
+    {
+      "version": "1.4.0",
+      "date": "2026-12-05",
+      "title": "Static wiki note picker and interactive Flow export with Run",
+      "items": [
+        "Choose which notes to include when exporting a static HTML wiki (defaults to all; explicitly Private notes start unchecked)",
+        "Exported Flow notes embed a real React Flow player — pan/zoom, minimap, and Run / Stop with decision prompts offline",
+        "`![[Flow]]` embeds in static wiki pages also load the interactive player",
+        "Mermaid diagrams in static wiki export rasterize reliably via Resvg",
+        "Flow connections use smoothstep routing aligned to the handles you pick",
+        "Set connection direction to forward, reverse, or bidirectional from the edge sidebar"
+      ]
     }
   ]
 }
