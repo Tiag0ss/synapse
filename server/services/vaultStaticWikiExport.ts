@@ -1,4 +1,6 @@
 import JSZip from 'jszip';
+import { readFile } from 'fs/promises';
+import { join } from 'path';
 import { pool, RowDataPacket } from '../config/database';
 import { readVaultMedia } from './vaultMedia';
 import {
@@ -15,6 +17,39 @@ import {
 } from './vaultStaticWikiHelpers';
 import { markdownToSafeHtml } from './markdown';
 import logger from '../utils/logger';
+
+async function loadStaticFlowPlayerAssets(): Promise<{ js: Buffer; css: Buffer } | null> {
+  const dir = join(process.cwd(), 'server/assets');
+  try {
+    const [js, css] = await Promise.all([
+      readFile(join(dir, 'static-flow-player.js')),
+      readFile(join(dir, 'static-flow-player.css')),
+    ]);
+    return { js, css };
+  } catch {
+    logger.warn('static-flow-player assets missing — run pnpm build:static-flow-player');
+    return null;
+  }
+}
+
+/** Interactive React Flow host for static wiki pages (Run included). */
+function flowPlayerEmbedHtml(opts: {
+  key: string;
+  boardJson: string;
+  height?: string;
+  allowRun?: boolean;
+}): string {
+  const key = opts.key.replace(/[^a-zA-Z0-9_-]/g, '_') || 'flow';
+  const jsonId = `${key}-json`;
+  // Prevent `</script>` breakouts inside JSON payloads.
+  const safeJson = String(opts.boardJson || '{}').replace(/</g, '\\u003c');
+  const height = opts.height || 'min(70vh, 640px)';
+  const allowRun = opts.allowRun === false ? '0' : '1';
+  return `<div class="flow-player-host" style="height:${escapeHtml(height)}">
+  <div id="${escapeHtml(key)}" data-synapse-flow data-allow-run="${allowRun}" style="height:100%;min-height:320px"></div>
+</div>
+<script type="application/json" id="${escapeHtml(jsonId)}">${safeJson}</script>`;
+}
 
 const MEDIA_URL_RE = /(!?)\[([^\]]*)\]\(\/api\/vaults\/(\d+)\/media\/(\d+)\)/g;
 const MEDIA_SRC_RE = /(?:src|href)="(\/api\/vaults\/(\d+)\/media\/(\d+))"/g;
@@ -435,6 +470,14 @@ article.page {
   font-family: var(--font-sans);
   margin: 0.85rem 0;
 }
+.flow-player-host {
+  margin: 0.85rem 0;
+  border: 1px solid var(--border);
+  border-radius: 0.75rem;
+  overflow: hidden;
+  background: var(--bg);
+  min-height: 320px;
+}
 .wiki-index { list-style: none; padding: 0; margin: 0.75rem 0 0; font-family: var(--font-sans); }
 .wiki-index li { border-bottom: 1px solid var(--border); }
 .wiki-index a {
@@ -480,16 +523,25 @@ function wrapPage(opts: {
   pagePath: string;
   navHtml: string;
   activeId: number | null;
+  includeFlowPlayer?: boolean;
 }): string {
   const indexHref = relativeFrom(opts.pagePath, 'index.html');
   const cssHref = relativeFrom(opts.pagePath, 'assets/wiki.css');
+  const flowCss = relativeFrom(opts.pagePath, 'assets/static-flow-player.css');
+  const flowJs = relativeFrom(opts.pagePath, 'assets/static-flow-player.js');
+  const flowHead = opts.includeFlowPlayer
+    ? `\n<link rel="stylesheet" href="${escapeHtml(flowCss)}" />`
+    : '';
+  const flowScript = opts.includeFlowPlayer
+    ? `\n<script src="${escapeHtml(flowJs)}" defer></script>`
+    : '';
   return `<!DOCTYPE html>
 <html lang="en">
 <head>
 <meta charset="utf-8" />
 <meta name="viewport" content="width=device-width, initial-scale=1" />
 <title>${escapeHtml(opts.title)} · ${escapeHtml(opts.vaultName)}</title>
-<link rel="stylesheet" href="${escapeHtml(cssHref)}" />
+<link rel="stylesheet" href="${escapeHtml(cssHref)}" />${flowHead}
 </head>
 <body>
 <div class="layout">
@@ -508,7 +560,7 @@ ${opts.navHtml || '<p class="nav-empty">No notes</p>'}
 ${opts.bodyHtml}
     </article>
   </div>
-</div>
+</div>${flowScript}
 </body>
 </html>
 `;
@@ -527,7 +579,9 @@ function polishStaticHtml(
   html: string,
   pagePath: string,
   htmlPathById: Map<number, string>,
-  boardPngRelById: Map<number, string>
+  boardPngRelById: Map<number, string>,
+  boardJsonById: Map<number, string>,
+  embedState: { needsFlowPlayer: boolean }
 ): string {
   let out = html;
   // Convert leftover interactive note refs into plain anchors when possible.
@@ -562,26 +616,46 @@ function polishStaticHtml(
       return `<a${before}href="${escapeHtml(href)}"${after}>`;
     }
   );
-  // Board embeds → PNG when available.
+  // Board embeds → interactive Flow player, or whiteboard PNG.
   out = out.replace(
-    /<div class="synapse-board-embed"[^>]*data-note-id="(\d+)"[^>]*>[\s\S]*?<\/div>/g,
-    (_full, idStr: string) => {
-      const id = Number(idStr);
+    /<div\b[^>]*\bclass="[^"]*\bsynapse-board-embed\b[^"]*"[^>]*\bdata-note-id="(\d+)"[^>]*>[\s\S]*?<\/div>|<div\b[^>]*\bdata-note-id="(\d+)"[^>]*\bclass="[^"]*\bsynapse-board-embed\b[^"]*"[^>]*>[\s\S]*?<\/div>/gi,
+    (full, idA?: string, idB?: string) => {
+      const id = Number(idA || idB);
       const pngRel = boardPngRelById.get(id);
+      const flowJson = boardJsonById.get(id);
       const target = htmlPathById.get(id);
+      const kindMatch = /\bdata-board-kind="([^"]+)"/i.exec(full);
+      const boardKind =
+        String(kindMatch?.[1] || '').toLowerCase() === 'flow' || flowJson
+          ? 'flow'
+          : 'whiteboard';
+      const label = boardKind === 'flow' ? 'Flow' : 'Whiteboard';
+      if (boardKind === 'flow' && flowJson) {
+        embedState.needsFlowPlayer = true;
+        const pageHref = target ? relativeFrom(pagePath, target) : null;
+        const caption = pageHref
+          ? `<p class="muted"><a href="${escapeHtml(pageHref)}">Open flow page</a></p>`
+          : '';
+        return `${flowPlayerEmbedHtml({
+          key: `embed-flow-${id}-${pagePath.replace(/[^a-zA-Z0-9]+/g, '-').slice(-24)}`,
+          boardJson: flowJson,
+          height: '420px',
+          allowRun: true,
+        })}${caption}`;
+      }
       if (pngRel) {
         const src = relativeFrom(pagePath, pngRel);
         const pageHref = target ? relativeFrom(pagePath, target) : null;
         const caption = pageHref
-          ? `<p class="muted"><a href="${escapeHtml(pageHref)}">Open whiteboard page</a></p>`
+          ? `<p class="muted"><a href="${escapeHtml(pageHref)}">Open ${label.toLowerCase()} page</a></p>`
           : '';
-        return `<figure><img class="synapse-board-export" src="${escapeHtml(src)}" alt="Whiteboard" />${caption}</figure>`;
+        return `<figure><img class="synapse-board-export" src="${escapeHtml(src)}" alt="${label}" />${caption}</figure>`;
       }
       if (!target) {
-        return `<div class="board-stub">Whiteboard (could not render image).</div>`;
+        return `<div class="board-stub">${label} (could not render).</div>`;
       }
       const href = relativeFrom(pagePath, target);
-      return `<div class="board-stub">Whiteboard — <a href="${escapeHtml(href)}">open page</a>.</div>`;
+      return `<div class="board-stub">${label} — <a href="${escapeHtml(href)}">open page</a>.</div>`;
     }
   );
   return out;
@@ -594,20 +668,23 @@ async function replaceMermaidWithImages(
   counter: { n: number }
 ): Promise<string> {
   const { renderMermaidPngForDocx } = await import('./mermaidDocxRender');
+  // Match Synapse mermaid source blocks and plain language-mermaid fences.
   const re =
-    /<pre class="synapse-mermaid-source">[\s\S]*?<code[^>]*>([\s\S]*?)<\/code>[\s\S]*?<\/pre>/gi;
+    /<pre\b[^>]*\bclass="[^"]*\b(?:synapse-mermaid-source|language-mermaid)\b[^"]*"[^>]*>[\s\S]*?<code\b[^>]*>([\s\S]*?)<\/code>[\s\S]*?<\/pre>|<pre\b[^>]*>\s*<code\b[^>]*\bclass="[^"]*\blanguage-mermaid\b[^"]*"[^>]*>([\s\S]*?)<\/code>\s*<\/pre>/gi;
   const matches = [...html.matchAll(re)];
   if (!matches.length) return html;
 
   let out = html;
   for (const match of matches) {
     const full = match[0];
-    const source = decodeBasicEntities(match[1] || '').trim();
+    const source = decodeBasicEntities(match[1] || match[2] || '').trim();
     if (!source) continue;
     const rendered = await renderMermaidPngForDocx(source);
     if (!rendered) {
-      out = out.replace(
-        full,
+      logger.warn('Static wiki Mermaid PNG failed; leaving source stub', {
+        preview: source.slice(0, 80),
+      });
+      out = out.split(full).join(
         `<div class="board-stub">Mermaid diagram (could not render).<pre>${escapeHtml(source)}</pre></div>`
       );
       continue;
@@ -616,8 +693,7 @@ async function replaceMermaidWithImages(
     const rel = `media/diagram-${counter.n}.png`;
     zip.file(rel, rendered.png);
     const src = relativeFrom(pagePath, rel);
-    out = out.replace(
-      full,
+    out = out.split(full).join(
       `<img class="synapse-diagram" src="${escapeHtml(src)}" alt="Diagram" />`
     );
   }
@@ -658,7 +734,10 @@ export async function exportVaultStaticWiki(
   );
 
   const requested = normalizeStaticWikiNoteIds(options.noteIds);
-  const notes = filterNotesForStaticWikiExport(allNotes, options.noteIds);
+  const notes = filterNotesForStaticWikiExport(
+    allNotes as Array<RowDataPacket & { Id: number }>,
+    options.noteIds
+  );
 
   if (requested.length > 0 && notes.length === 0) {
     throw new Error('NO_NOTES_SELECTED');
@@ -709,6 +788,12 @@ export async function exportVaultStaticWiki(
   const zip = new JSZip();
   zip.file('assets/wiki.css', STATIC_CSS);
 
+  const flowPlayerAssets = await loadStaticFlowPlayerAssets();
+  if (flowPlayerAssets) {
+    zip.file('assets/static-flow-player.js', flowPlayerAssets.js);
+    zip.file('assets/static-flow-player.css', flowPlayerAssets.css);
+  }
+
   let imageCount = 0;
   for (const [mediaId, relPath] of mediaRelById) {
     const file = await readVaultMedia(vaultId, mediaId);
@@ -719,8 +804,18 @@ export async function exportVaultStaticWiki(
 
   const { renderWhiteboardPng } = await import('./whiteboardPngRender');
   const boardPngRelById = new Map<number, string>();
+  const boardJsonById = new Map<number, string>();
+  // Index every vault flow BoardJson so note pages can embed interactive players
+  // even when the flow note itself is not part of this export selection.
+  for (const note of allNotes) {
+    const kind = String(note.Kind || 'note').toLowerCase();
+    if (kind !== 'flow' && kind !== 'reactflow') continue;
+    if (note.BoardJson == null) continue;
+    boardJsonById.set(Number(note.Id), String(note.BoardJson));
+  }
   for (const note of notes) {
-    if (String(note.Kind || 'note') !== 'whiteboard') continue;
+    const kind = String(note.Kind || 'note').toLowerCase();
+    if (kind !== 'whiteboard') continue;
     const id = Number(note.Id);
     const png = await renderWhiteboardPng(
       note.BoardJson != null ? String(note.BoardJson) : null
@@ -762,11 +857,31 @@ export async function exportVaultStaticWiki(
     const id = Number(note.Id);
     const title = String(note.Title || 'Untitled');
     const pagePath = htmlPathById.get(id)!;
-    const kind = String(note.Kind || 'note') === 'whiteboard' ? 'whiteboard' : 'note';
+    const rawKind = String(note.Kind || 'note').toLowerCase();
+    const canvasKind =
+      rawKind === 'whiteboard'
+        ? 'whiteboard'
+        : rawKind === 'flow' || rawKind === 'reactflow'
+          ? 'flow'
+          : null;
     const navHtml = renderNavTree(tree, htmlPathById, pagePath, id);
 
     let bodyHtml: string;
-    if (kind === 'whiteboard') {
+    let includeFlowPlayer = false;
+    if (canvasKind === 'flow') {
+      const json = boardJsonById.get(id);
+      if (json && flowPlayerAssets) {
+        includeFlowPlayer = true;
+        bodyHtml = `<h1>${escapeHtml(title)}</h1>\n${flowPlayerEmbedHtml({
+          key: `flow-${id}`,
+          boardJson: json,
+          height: 'min(75vh, 720px)',
+          allowRun: true,
+        })}`;
+      } else {
+        bodyHtml = `<h1>${escapeHtml(title)}</h1><div class="board-stub">Flow (interactive player unavailable — run <code>pnpm build:static-flow-player</code>).</div>`;
+      }
+    } else if (canvasKind === 'whiteboard') {
       const pngRel = boardPngRelById.get(id);
       if (pngRel) {
         const src = relativeFrom(pagePath, pngRel);
@@ -779,7 +894,16 @@ export async function exportVaultStaticWiki(
       md = rewriteStaticWikilinks(md, noteIndex, htmlPathById, pagePath);
       let html = markdownToSafeHtml(md, noteIndex, [], id, { wikilinks: false });
       html = rewriteMediaInHtml(html, pagePath);
-      html = polishStaticHtml(html, pagePath, htmlPathById, boardPngRelById);
+      const embedState = { needsFlowPlayer: false };
+      html = polishStaticHtml(
+        html,
+        pagePath,
+        htmlPathById,
+        boardPngRelById,
+        boardJsonById,
+        embedState
+      );
+      includeFlowPlayer = embedState.needsFlowPlayer && !!flowPlayerAssets;
       const beforeDiagrams = diagramCounter.n;
       html = await replaceMermaidWithImages(html, pagePath, zip, diagramCounter);
       imageCount += diagramCounter.n - beforeDiagrams;
@@ -788,7 +912,15 @@ export async function exportVaultStaticWiki(
 
     zip.file(
       pagePath,
-      wrapPage({ vaultName, title, bodyHtml, pagePath, navHtml, activeId: id })
+      wrapPage({
+        vaultName,
+        title,
+        bodyHtml,
+        pagePath,
+        navHtml,
+        activeId: id,
+        includeFlowPlayer,
+      })
     );
   }
 

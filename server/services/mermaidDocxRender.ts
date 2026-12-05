@@ -657,30 +657,9 @@ async function ensureMermaid(): Promise<typeof import('mermaid').default> {
 }
 
 async function svgToPng(svg: string): Promise<Buffer | null> {
-  const { spawn } = await import('child_process');
-  const { mkdtemp, writeFile, readFile, rm } = await import('fs/promises');
-  const { tmpdir } = await import('os');
-  const { join } = await import('path');
-
-  const dir = await mkdtemp(join(tmpdir(), 'synapse-mmd-'));
-  const svgPath = join(dir, 'd.svg');
-  const pngPath = join(dir, 'd.png');
-  try {
-    await writeFile(svgPath, svg, 'utf8');
-    const ok = await new Promise<boolean>((resolve) => {
-      const child = spawn(
-        'rsvg-convert',
-        ['-w', '720', '-b', DOCX_THEME.bg, '-f', 'png', '-o', pngPath, svgPath],
-        { stdio: 'ignore' }
-      );
-      child.on('error', () => resolve(false));
-      child.on('close', (code) => resolve(code === 0));
-    });
-    if (!ok) return null;
-    return await readFile(pngPath);
-  } finally {
-    await rm(dir, { recursive: true, force: true }).catch(() => undefined);
-  }
+  const { svgToPngBuffer } = await import('./svgRaster');
+  // Prefer bundled Resvg; falls back to rsvg-convert inside svgToPngBuffer.
+  return svgToPngBuffer(svg, { width: 720, background: DOCX_THEME.bg });
 }
 
 function pngDimensions(png: Buffer): { width: number; height: number } {

@@ -264,14 +264,31 @@ export function parseFlowDocument(raw: string | null | undefined): FlowDocument 
 
     const edges: Edge[] = Array.isArray(parsed.edges)
       ? parsed.edges
-          .map((e, i) => ({
-            id: String(e.id || `e${i}`),
-            source: String(e.source || ''),
-            target: String(e.target || ''),
-            sourceHandle: e.sourceHandle != null ? String(e.sourceHandle) : undefined,
-            targetHandle: e.targetHandle != null ? String(e.targetHandle) : undefined,
-            label: e.label != null ? String(e.label) : undefined,
-          }))
+          .map((e, i) => {
+            const rawData =
+              e.data && typeof e.data === 'object'
+                ? (e.data as { direction?: unknown })
+                : null;
+            const directionRaw =
+              rawData?.direction ??
+              (e as { direction?: unknown }).direction ??
+              undefined;
+            const direction = String(directionRaw || '').toLowerCase();
+            const data =
+              direction === 'reverse' || direction === 'both'
+                ? { direction }
+                : undefined;
+            return {
+              id: String(e.id || `e${i}`),
+              source: String(e.source || ''),
+              target: String(e.target || ''),
+              sourceHandle: e.sourceHandle != null ? String(e.sourceHandle) : undefined,
+              targetHandle: e.targetHandle != null ? String(e.targetHandle) : undefined,
+              label: e.label != null ? String(e.label) : undefined,
+              type: e.type != null ? String(e.type) : undefined,
+              ...(data ? { data } : {}),
+            };
+          })
           .filter((e) => e.source && e.target)
       : [];
 
@@ -325,14 +342,23 @@ export function serializeFlowDocument(
           : {}),
       },
     })),
-    edges: edges.map((e) => ({
-      id: e.id,
-      source: e.source,
-      target: e.target,
-      ...(e.sourceHandle != null ? { sourceHandle: e.sourceHandle } : {}),
-      ...(e.targetHandle != null ? { targetHandle: e.targetHandle } : {}),
-      ...(e.label != null ? { label: String(e.label) } : {}),
-    })),
+    edges: edges.map((e) => {
+      const direction = String(
+        (e.data as { direction?: unknown } | undefined)?.direction || ''
+      ).toLowerCase();
+      return {
+        id: e.id,
+        source: e.source,
+        target: e.target,
+        ...(e.sourceHandle != null ? { sourceHandle: e.sourceHandle } : {}),
+        ...(e.targetHandle != null ? { targetHandle: e.targetHandle } : {}),
+        ...(e.label != null ? { label: String(e.label) } : {}),
+        ...(e.type && e.type !== 'default' ? { type: e.type } : {}),
+        ...(direction === 'reverse' || direction === 'both'
+          ? { data: { direction } }
+          : {}),
+      };
+    }),
     viewport: viewport || { x: 0, y: 0, zoom: 1 },
   };
   return JSON.stringify(doc);

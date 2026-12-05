@@ -99,6 +99,10 @@ export type ChromeMessages = {
   flowSeqActorSystem: string;
   flowSeqActorOther: string;
   flowEdgeLabel: string;
+  flowEdgeDirection: string;
+  flowEdgeDirForward: string;
+  flowEdgeDirReverse: string;
+  flowEdgeDirBoth: string;
   flowUndo: string;
   flowRedo: string;
   flowDeleteNode: string;
@@ -892,6 +896,10 @@ const en: ChromeMessages = {
   flowSeqActorSystem: 'Synapse',
   flowSeqActorOther: 'PM',
   flowEdgeLabel: 'Message',
+  flowEdgeDirection: 'Direction',
+  flowEdgeDirForward: 'Forward →',
+  flowEdgeDirReverse: 'Reverse ←',
+  flowEdgeDirBoth: 'Bidirectional ↔',
   flowUndo: 'Undo',
   flowRedo: 'Redo',
   flowDeleteNode: 'Delete node',
@@ -1701,6 +1709,10 @@ const pt: ChromeMessages = {
   flowSeqActorSystem: 'Synapse',
   flowSeqActorOther: 'PM',
   flowEdgeLabel: 'Mensagem',
+  flowEdgeDirection: 'Direcção',
+  flowEdgeDirForward: 'Ida →',
+  flowEdgeDirReverse: 'Volta ←',
+  flowEdgeDirBoth: 'Bidireccional ↔',
   flowUndo: 'Anular',
   flowRedo: 'Refazer',
   flowDeleteNode: 'Eliminar nó',
@@ -2513,6 +2525,10 @@ const es: ChromeMessages = {
   flowSeqActorSystem: 'Synapse',
   flowSeqActorOther: 'PM',
   flowEdgeLabel: 'Mensaje',
+  flowEdgeDirection: 'Dirección',
+  flowEdgeDirForward: 'Adelante →',
+  flowEdgeDirReverse: 'Inversa ←',
+  flowEdgeDirBoth: 'Bidireccional ↔',
   flowUndo: 'Deshacer',
   flowRedo: 'Rehacer',
   flowDeleteNode: 'Eliminar nodo',
@@ -3325,6 +3341,10 @@ const fr: ChromeMessages = {
   flowSeqActorSystem: 'Synapse',
   flowSeqActorOther: 'PM',
   flowEdgeLabel: 'Message',
+  flowEdgeDirection: 'Direction',
+  flowEdgeDirForward: 'Avant →',
+  flowEdgeDirReverse: 'Inverse ←',
+  flowEdgeDirBoth: 'Bidirectionnel ↔',
   flowUndo: 'Annuler',
   flowRedo: 'Rétablir',
   flowDeleteNode: 'Supprimer le nœud',

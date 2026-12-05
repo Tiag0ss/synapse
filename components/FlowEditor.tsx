@@ -14,6 +14,7 @@ import {
   applyEdgeChanges,
   applyNodeChanges,
   Background,
+  ConnectionMode,
   Controls,
   MarkerType,
   MiniMap,
@@ -46,7 +47,14 @@ import {
   type FlowPortSide,
 } from '@/lib/flowDocument';
 import { exportFlow } from '@/lib/flowExport';
-import { decorateFlowEdges, edgeOutputLabel, syncOutgoingEdgeLabels } from '@/lib/flowEdges';
+import {
+  decorateFlowEdges,
+  edgeOutputLabel,
+  getEdgeDirection,
+  normalizeEdgeDirection,
+  syncOutgoingEdgeLabels,
+  type FlowEdgeDirection,
+} from '@/lib/flowEdges';
 import { flowToMermaid, mermaidToFlow } from '@/lib/flowMermaid';
 import { emptyParticipant } from '@/lib/flowSequence';
 import {
@@ -222,19 +230,19 @@ function FlowEditorInner({
       if (!canEdit) return;
       pushHistory(nodes, edges);
       const sourceNode = nodes.find((n) => n.id === connection.source);
-      let label = edgeOutputLabel(nodes, {
+      const targetNode = nodes.find((n) => n.id === connection.target);
+      const label = edgeOutputLabel(nodes, {
         source: connection.source || '',
         sourceHandle: connection.sourceHandle,
         label: null,
       });
-      if (!label && sourceNode?.data.kind === 'participant') {
-        label = 'message';
-      }
       const next = addEdge(
         {
           ...connection,
           id: `e_${connection.source}_${connection.sourceHandle || 'out'}_${connection.target}_${Date.now()}`,
+          type: 'smoothstep',
           label: label || undefined,
+          data: { direction: 'forward' satisfies FlowEdgeDirection },
           markerEnd: {
             type: MarkerType.ArrowClosed,
             width: 18,
@@ -246,7 +254,10 @@ function FlowEditorInner({
       );
       setEdges(next);
       persist(nodes, next);
-      if (sourceNode?.data.kind === 'participant') {
+      if (
+        sourceNode?.data.kind === 'participant' ||
+        targetNode?.data.kind === 'participant'
+      ) {
         setSelectedEdgeId(
           next.find(
             (e) =>
@@ -384,16 +395,10 @@ function FlowEditorInner({
 
   const displayEdges = useMemo(
     () =>
-      decorateFlowEdges(nodes, edges).map((e) => ({
+      decorateFlowEdges(nodes, edges, { selectedEdgeId }).map((e) => ({
         ...e,
         selectable: true,
         focusable: true,
-        markerEnd: {
-          type: MarkerType.ArrowClosed,
-          width: 18,
-          height: 18,
-          color: e.id === selectedEdgeId ? 'var(--accent)' : 'var(--accent-soft)',
-        },
         style: {
           ...(e.style || {}),
           stroke: e.id === selectedEdgeId ? 'var(--accent)' : 'var(--accent-soft)',
@@ -708,6 +713,7 @@ function FlowEditorInner({
             edges={displayEdges}
             nodeTypes={nodeTypes}
             defaultEdgeOptions={{
+              type: 'smoothstep',
               selectable: true,
               focusable: true,
               interactionWidth: 24,
@@ -718,6 +724,7 @@ function FlowEditorInner({
                 color: 'var(--accent-soft)',
               },
             }}
+            connectionMode={ConnectionMode.Loose}
             onNodesChange={canEdit ? handleNodesChange : undefined}
             onEdgesChange={canEdit ? handleEdgesChange : undefined}
             onConnect={onConnect}
@@ -843,6 +850,33 @@ function FlowEditorInner({
                         persist(nodes, next);
                       }}
                     />
+                  </label>
+                  <label className="block">
+                    <span className="text-[var(--muted)]">{t('chrome.flowEdgeDirection')}</span>
+                    <select
+                      className="mt-0.5 w-full rounded border border-[var(--border)] bg-[var(--panel)] px-2 py-1"
+                      value={getEdgeDirection(selectedEdge)}
+                      onChange={(e) => {
+                        const direction = normalizeEdgeDirection(e.target.value);
+                        const next = edges.map((ed) =>
+                          ed.id === selectedEdge.id
+                            ? {
+                                ...ed,
+                                data: {
+                                  ...((ed.data as object) || {}),
+                                  direction,
+                                },
+                              }
+                            : ed
+                        );
+                        setEdges(next);
+                        persist(nodes, next);
+                      }}
+                    >
+                      <option value="forward">{t('chrome.flowEdgeDirForward')}</option>
+                      <option value="reverse">{t('chrome.flowEdgeDirReverse')}</option>
+                      <option value="both">{t('chrome.flowEdgeDirBoth')}</option>
+                    </select>
                   </label>
                   <button
                     type="button"

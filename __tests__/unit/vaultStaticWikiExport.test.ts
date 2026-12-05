@@ -48,3 +48,62 @@ describe('static wiki note selection', () => {
     ]);
   });
 });
+
+describe('flowBoardJsonToSvg', () => {
+  // eslint-disable-next-line @typescript-eslint/no-require-imports
+  const { flowBoardJsonToSvg } = require('../../server/services/flowPngRender') as {
+    flowBoardJsonToSvg: (raw: string | null | undefined) => string | null;
+  };
+
+  it('renders shapes, participants, and port-aware edges', () => {
+    const svg = flowBoardJsonToSvg(
+      JSON.stringify({
+        type: 'reactflow',
+        nodes: [
+          {
+            id: 'a',
+            position: { x: 0, y: 0 },
+            data: {
+              label: 'Start',
+              kind: 'start',
+              inputs: [],
+              outputs: [{ id: 'out', name: 'out' }],
+              shape: 'pill',
+            },
+          },
+          {
+            id: 'p',
+            position: { x: 220, y: 0 },
+            data: {
+              label: 'User',
+              kind: 'participant',
+              inputs: [
+                { id: 'L1', name: '' },
+                { id: 'L2', name: '' },
+              ],
+              outputs: [
+                { id: 'R1', name: '' },
+                { id: 'R2', name: '' },
+              ],
+            },
+          },
+        ],
+        edges: [
+          {
+            source: 'a',
+            target: 'p',
+            sourceHandle: 'out',
+            targetHandle: 'L2',
+            label: 'hello',
+          },
+        ],
+      })
+    );
+    expect(svg).toContain('<svg');
+    expect(svg).toContain('Start');
+    expect(svg).toContain('User');
+    expect(svg).toContain('hello');
+    expect(svg).toContain('<path');
+    expect(svg).toMatch(/rx="\d+/);
+  });
+});

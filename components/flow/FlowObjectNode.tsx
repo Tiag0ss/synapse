@@ -97,29 +97,43 @@ function Ports({
   side,
   type,
   accent,
+  /** When true, stack source+target handles so connections can start or end on this dock. */
+  bidirectional = false,
 }: {
   ports: FlowPort[];
   side: FlowPortSide;
   type: 'source' | 'target';
   accent: string;
+  bidirectional?: boolean;
 }) {
   const count = Math.max(ports.length, 1);
   const position = sideToPosition(side);
   return (
     <>
-      {ports.map((port, i) => (
-        <div key={`${type}-${port.id}-${side}`}>
-          <Handle
-            key={`${port.id}-${side}`}
-            id={port.id}
-            type={type}
-            position={position}
-            title={port.name}
-            style={handleStyle(side, i, count, accent)}
-          />
-          {port.name ? <span style={labelStyle(side, i, count)}>{port.name}</span> : null}
-        </div>
-      ))}
+      {ports.map((port, i) => {
+        const style = handleStyle(side, i, count, accent);
+        return (
+          <div key={`${type}-${port.id}-${side}`}>
+            <Handle
+              id={port.id}
+              type={type}
+              position={position}
+              title={port.name || port.id}
+              style={style}
+            />
+            {bidirectional ? (
+              <Handle
+                id={`${port.id}__${type === 'source' ? 'tgt' : 'src'}`}
+                type={type === 'source' ? 'target' : 'source'}
+                position={position}
+                title={port.name || port.id}
+                style={{ ...style, opacity: 0, pointerEvents: 'auto' }}
+              />
+            ) : null}
+            {port.name ? <span style={labelStyle(side, i, count)}>{port.name}</span> : null}
+          </div>
+        );
+      })}
     </>
   );
 }
@@ -171,8 +185,8 @@ function ParticipantNode({
           className="pointer-events-none absolute left-1/2 top-0 h-full w-px -translate-x-1/2"
           style={{ background: accent }}
         />
-        <Ports ports={data.inputs} side="left" type="target" accent={accent} />
-        <Ports ports={data.outputs} side="right" type="source" accent={accent} />
+        <Ports ports={data.inputs} side="left" type="target" accent={accent} bidirectional />
+        <Ports ports={data.outputs} side="right" type="source" accent={accent} bidirectional />
       </div>
       <div style={boxStyle}>{data.label}</div>
     </div>
