@@ -819,14 +819,18 @@ router.get('/:vaultId/export-zip', async (req: AuthRequest, res: Response) => {
   }
 });
 
-/** Static HTML wiki ZIP (index + pages + media) for offline / hosting. */
-router.get('/:vaultId/export-static-wiki', async (req: AuthRequest, res: Response) => {
+async function handleStaticWikiExport(
+  req: AuthRequest,
+  res: Response,
+  noteIds: number[] | null
+) {
   const vault = await readableVault(Number(req.params.vaultId), req.user!.userId);
   if (!vault) return res.status(404).json({ success: false, message: 'Vault not found' });
   try {
     const result = await exportVaultStaticWiki(
       Number(vault.Id),
-      String(vault.Name || `vault-${vault.Id}`)
+      String(vault.Name || `vault-${vault.Id}`),
+      noteIds && noteIds.length > 0 ? { noteIds } : {}
     );
     res.setHeader('Content-Type', 'application/zip');
     res.setHeader('Content-Disposition', `attachment; filename="${result.fileName}"`);
@@ -834,9 +838,32 @@ router.get('/:vaultId/export-static-wiki', async (req: AuthRequest, res: Respons
     res.setHeader('X-Synapse-Image-Count', String(result.imageCount));
     res.send(result.buffer);
   } catch (error) {
+    if (error instanceof Error && error.message === 'NO_NOTES_SELECTED') {
+      return res.status(400).json({
+        success: false,
+        message: 'Select at least one note to export',
+      });
+    }
     logger.error('Vault static wiki export failed', { error, vaultId: vault.Id });
     res.status(500).json({ success: false, message: 'Static wiki export failed' });
   }
+}
+
+/** Static HTML wiki ZIP (index + pages + media) for offline / hosting — all notes. */
+router.get('/:vaultId/export-static-wiki', async (req: AuthRequest, res: Response) => {
+  await handleStaticWikiExport(req, res, null);
+});
+
+/** Same as GET, with optional `{ noteIds: number[] }` (omit / empty = all). */
+router.post('/:vaultId/export-static-wiki', async (req: AuthRequest, res: Response) => {
+  const schema = z.object({
+    noteIds: z.array(z.number().int().positive()).max(5000).optional().nullable(),
+  });
+  const parsed = schema.safeParse(req.body ?? {});
+  if (!parsed.success) {
+    return res.status(400).json({ success: false, message: 'Invalid payload' });
+  }
+  await handleStaticWikiExport(req, res, parsed.data.noteIds ?? null);
 });
 
 router.patch('/:vaultId', async (req: AuthRequest, res: Response) => {

@@ -476,6 +476,14 @@ export type ChromeMessages = {
   exportStaticWikiHint: string;
   exportStaticWiki: string;
   exportingStaticWiki: string;
+  exportStaticWikiNotes: string;
+  exportStaticWikiSelectAll: string;
+  exportStaticWikiSelectNone: string;
+  exportStaticWikiSelectedCount: string;
+  exportStaticWikiNoNotes: string;
+  exportStaticWikiNeedSelection: string;
+  exportStaticWikiModalTitle: string;
+  exportStaticWikiModalHint: string;
   whatsNew: string;
   whatsNewSinceLastVisit: string;
   whatsNewCurrentVersion: string;
@@ -1269,6 +1277,15 @@ const en: ChromeMessages = {
     'Download a static HTML wiki (index + pages + media) you can open offline or host anywhere.',
   exportStaticWiki: 'Export static wiki',
   exportingStaticWiki: 'Exporting static wiki…',
+  exportStaticWikiNotes: 'Notes to include',
+  exportStaticWikiSelectAll: 'Select all',
+  exportStaticWikiSelectNone: 'Select none',
+  exportStaticWikiSelectedCount: '{selected} of {total} selected',
+  exportStaticWikiNoNotes: 'No notes in this vault to export.',
+  exportStaticWikiNeedSelection: 'Select at least one note to export.',
+  exportStaticWikiModalTitle: 'Export static wiki',
+  exportStaticWikiModalHint:
+    'Choose which notes to include. Notes set explicitly to Private start unchecked.',
   whatsNew: "What's New",
   whatsNewSinceLastVisit: "What's new since your last visit",
   whatsNewCurrentVersion: 'Current version: {version}',
@@ -2070,6 +2087,15 @@ const pt: ChromeMessages = {
     'Descarregar uma wiki HTML estática (índice + páginas + média) para abrir offline ou alojar em qualquer sítio.',
   exportStaticWiki: 'Exportar wiki estática',
   exportingStaticWiki: 'A exportar wiki estática…',
+  exportStaticWikiNotes: 'Notas a incluir',
+  exportStaticWikiSelectAll: 'Seleccionar todas',
+  exportStaticWikiSelectNone: 'Seleccionar nenhuma',
+  exportStaticWikiSelectedCount: '{selected} de {total} seleccionadas',
+  exportStaticWikiNoNotes: 'Não há notas neste cofre para exportar.',
+  exportStaticWikiNeedSelection: 'Seleccione pelo menos uma nota para exportar.',
+  exportStaticWikiModalTitle: 'Exportar wiki estática',
+  exportStaticWikiModalHint:
+    'Escolha as notas a incluir. As notas definidas explicitamente como Privadas começam sem selecção.',
   whatsNew: 'Novidades',
   whatsNewSinceLastVisit: 'Novidades desde a sua última visita',
   whatsNewCurrentVersion: 'Versão actual: {version}',
@@ -2873,6 +2899,15 @@ const es: ChromeMessages = {
     'Descargue un wiki HTML estático (índice + páginas + medios) para abrirlo sin conexión o alojarlo en cualquier sitio.',
   exportStaticWiki: 'Exportar wiki estático',
   exportingStaticWiki: 'Exportando wiki estático…',
+  exportStaticWikiNotes: 'Notas a incluir',
+  exportStaticWikiSelectAll: 'Seleccionar todas',
+  exportStaticWikiSelectNone: 'Seleccionar ninguna',
+  exportStaticWikiSelectedCount: '{selected} de {total} seleccionadas',
+  exportStaticWikiNoNotes: 'No hay notas en esta bóveda para exportar.',
+  exportStaticWikiNeedSelection: 'Seleccione al menos una nota para exportar.',
+  exportStaticWikiModalTitle: 'Exportar wiki estático',
+  exportStaticWikiModalHint:
+    'Elija las notas a incluir. Las notas definidas explícitamente como Privadas empiezan sin marcar.',
   whatsNew: 'Novedades',
   whatsNewSinceLastVisit: 'Novedades desde su última visita',
   whatsNewCurrentVersion: 'Versión actual: {version}',
@@ -3676,6 +3711,15 @@ const fr: ChromeMessages = {
     'Téléchargez un wiki HTML statique (index + pages + médias) à ouvrir hors ligne ou à héberger n’importe où.',
   exportStaticWiki: 'Exporter le wiki statique',
   exportingStaticWiki: 'Exportation du wiki statique…',
+  exportStaticWikiNotes: 'Notes à inclure',
+  exportStaticWikiSelectAll: 'Tout sélectionner',
+  exportStaticWikiSelectNone: 'Tout désélectionner',
+  exportStaticWikiSelectedCount: '{selected} sur {total} sélectionnées',
+  exportStaticWikiNoNotes: 'Aucune note à exporter dans ce coffre.',
+  exportStaticWikiNeedSelection: 'Sélectionnez au moins une note à exporter.',
+  exportStaticWikiModalTitle: 'Exporter le wiki statique',
+  exportStaticWikiModalHint:
+    'Choisissez les notes à inclure. Les notes définies explicitement comme Privées commencent décochées.',
   whatsNew: 'Nouveautés',
   whatsNewSinceLastVisit: 'Nouveautés depuis votre dernière visite',
   whatsNewCurrentVersion: 'Version actuelle : {version}',

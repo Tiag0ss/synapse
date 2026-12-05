@@ -6,6 +6,7 @@ import VaultPmSettingsModal from '@/components/VaultPmSettingsModal';
 import VaultShareModal from '@/components/VaultShareModal';
 import VaultAgentDocsPanel from '@/components/VaultAgentDocsPanel';
 import ConfirmModal from '@/components/ConfirmModal';
+import StaticWikiExportModal from '@/components/StaticWikiExportModal';
 import type { NoteResolveEntry } from '@/lib/notePaths';
 import { useI18n } from '@/lib/i18n/provider';
 
@@ -86,7 +87,7 @@ export default function VaultOptionsModal({
   const [linksStatus, setLinksStatus] = useState('');
   const [vaultStatus, setVaultStatus] = useState('');
   const [exporting, setExporting] = useState(false);
-  const [exportingWiki, setExportingWiki] = useState(false);
+  const [staticWikiExportOpen, setStaticWikiExportOpen] = useState(false);
   const [leaveOpen, setLeaveOpen] = useState(false);
   const [deleteOpen, setDeleteOpen] = useState(false);
   const [deleteConfirm, setDeleteConfirm] = useState('');
@@ -118,6 +119,7 @@ export default function VaultOptionsModal({
       (canEdit && (nextTab === 'trash' || nextTab === 'pm' || nextTab === 'agent'));
     setTab(allowed ? nextTab : 'links');
     setVaultStatus('');
+    setStaticWikiExportOpen(false);
     setDeleteConfirm('');
     setVaultDefaultVis((defaultVisibility || 'private').toLowerCase());
     setNameDraft(vaultName);
@@ -289,9 +291,9 @@ export default function VaultOptionsModal({
     a.download = fileName;
     a.click();
     URL.revokeObjectURL(url);
-    const notes = res.headers.get('X-Synapse-Note-Count') || '?';
+    const noteCount = res.headers.get('X-Synapse-Note-Count') || '?';
     const images = res.headers.get('X-Synapse-Image-Count') || '?';
-    setVaultStatus(t('chrome.exportedSummary', { notes, images }));
+    setVaultStatus(t('chrome.exportedSummary', { notes: noteCount, images }));
     return true;
   };
 
@@ -307,21 +309,6 @@ export default function VaultOptionsModal({
       setVaultStatus(t('chrome.exportFailed'));
     } finally {
       setExporting(false);
-    }
-  };
-
-  const exportStaticWiki = async () => {
-    setExportingWiki(true);
-    setVaultStatus(t('chrome.exportingStaticWiki'));
-    try {
-      await downloadExportBlob(
-        `/api/vaults/${vaultId}/export-static-wiki`,
-        `${vaultName || 'vault'}-wiki.zip`
-      );
-    } catch {
-      setVaultStatus(t('chrome.exportFailed'));
-    } finally {
-      setExportingWiki(false);
     }
   };
 
@@ -771,7 +758,7 @@ export default function VaultOptionsModal({
                       type="button"
                       className="btn-primary py-1.5 text-sm"
                       title={t('chrome.exportZipHint')}
-                      disabled={exporting || exportingWiki}
+                      disabled={exporting}
                       onClick={() => void exportZip()}
                     >
                       {exporting ? t('chrome.exporting') : t('chrome.exportZip')}
@@ -780,10 +767,10 @@ export default function VaultOptionsModal({
                       type="button"
                       className="btn-ghost py-1.5 text-sm"
                       title={t('chrome.exportStaticWikiHint')}
-                      disabled={exporting || exportingWiki}
-                      onClick={() => void exportStaticWiki()}
+                      disabled={exporting}
+                      onClick={() => setStaticWikiExportOpen(true)}
                     >
-                      {exportingWiki ? t('chrome.exportingStaticWiki') : t('chrome.exportStaticWiki')}
+                      {t('chrome.exportStaticWiki')}
                     </button>
                   </div>
                 </section>
@@ -833,6 +820,18 @@ export default function VaultOptionsModal({
           )}
         </div>
       </div>
+
+      <StaticWikiExportModal
+        open={staticWikiExportOpen}
+        vaultId={vaultId}
+        vaultName={vaultName}
+        defaultVisibility={defaultVisibility}
+        notes={notes}
+        onClose={() => setStaticWikiExportOpen(false)}
+        onExported={({ notes: noteCount, images }) => {
+          setVaultStatus(t('chrome.exportedSummary', { notes: noteCount, images }));
+        }}
+      />
 
       <ConfirmModal
         open={leaveOpen}

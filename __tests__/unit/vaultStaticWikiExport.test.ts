@@ -1,4 +1,6 @@
 import {
+  filterNotesForStaticWikiExport,
+  normalizeStaticWikiNoteIds,
   relativeFrom,
   rewriteStaticWikilinks,
 } from '../../server/services/vaultStaticWikiHelpers';
@@ -26,5 +28,23 @@ describe('vaultStaticWikiHelpers', () => {
     expect(out).toContain('![[Board]]');
     expect(out).toContain('missing');
     expect(out).not.toMatch(/\!\[Board\]\(/);
+  });
+});
+
+describe('static wiki note selection', () => {
+  const notes = [{ Id: 1 }, { Id: 2 }, { Id: 3 }];
+
+  it('treats empty / omit as export all', () => {
+    expect(normalizeStaticWikiNoteIds(null)).toEqual([]);
+    expect(normalizeStaticWikiNoteIds([])).toEqual([]);
+    expect(filterNotesForStaticWikiExport(notes, undefined)).toEqual(notes);
+    expect(filterNotesForStaticWikiExport(notes, [])).toEqual(notes);
+  });
+
+  it('filters to requested vault note ids', () => {
+    expect(filterNotesForStaticWikiExport(notes, [3, 1, 1, -2])).toEqual([
+      { Id: 1 },
+      { Id: 3 },
+    ]);
   });
 });

@@ -122,6 +122,8 @@ export type NoteResolveEntry = {
   path: string;
   /** `note` | `whiteboard` — used for `![[…]]` board embeds. */
   kind?: string;
+  /** Raw note Visibility (`private` / …); null/empty = vault default. */
+  visibility?: string | null;
 };
 
 /** Notes from one vault available for `[[@slug/…]]` resolution. */

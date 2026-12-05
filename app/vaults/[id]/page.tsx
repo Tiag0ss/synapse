@@ -265,6 +265,7 @@ export default function VaultWorkspacePage() {
         title: n.Title,
         path: n.Path,
         kind: n.Kind || 'note',
+        visibility: n.Visibility ?? null,
       })),
     [notes]
   );

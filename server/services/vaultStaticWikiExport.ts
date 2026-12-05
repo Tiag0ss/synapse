@@ -7,7 +7,12 @@ import {
   type NoteResolveEntry,
   type NoteTreeNode,
 } from './notePaths';
-import { relativeFrom, rewriteStaticWikilinks } from './vaultStaticWikiHelpers';
+import {
+  filterNotesForStaticWikiExport,
+  normalizeStaticWikiNoteIds,
+  relativeFrom,
+  rewriteStaticWikilinks,
+} from './vaultStaticWikiHelpers';
 import { markdownToSafeHtml } from './markdown';
 import logger from '../utils/logger';
 
@@ -619,19 +624,49 @@ async function replaceMermaidWithImages(
   return out;
 }
 
+export type StaticWikiExportOptions = {
+  /** When set (non-empty), only these vault note ids are exported. Omit / empty = all notes. */
+  noteIds?: number[] | null;
+};
+
+function collectReferencedMediaIds(vaultId: number, bodies: string[]): Set<number> {
+  const ids = new Set<number>();
+  for (const body of bodies) {
+    const re = new RegExp(MEDIA_URL_RE.source, 'g');
+    let m: RegExpExecArray | null;
+    while ((m = re.exec(body))) {
+      if (Number(m[3]) === vaultId) ids.add(Number(m[4]));
+    }
+  }
+  return ids;
+}
+
 /**
  * Export vault notes as a static HTML wiki ZIP (sidebar + index + pages + media).
  */
 export async function exportVaultStaticWiki(
   vaultId: number,
-  vaultName: string
+  vaultName: string,
+  options: StaticWikiExportOptions = {}
 ): Promise<StaticWikiExportResult> {
-  const [notes] = await pool.execute<RowDataPacket[]>(
+  const [allNotes] = await pool.execute<RowDataPacket[]>(
     `SELECT Id, Path, Title, BodyMarkdown, Kind, BoardJson
      FROM Notes
      WHERE VaultId = ? AND DeletedAt IS NULL
      ORDER BY Path ASC`,
     [vaultId]
+  );
+
+  const requested = normalizeStaticWikiNoteIds(options.noteIds);
+  const notes = filterNotesForStaticWikiExport(allNotes, options.noteIds);
+
+  if (requested.length > 0 && notes.length === 0) {
+    throw new Error('NO_NOTES_SELECTED');
+  }
+
+  const wantedMediaIds = collectReferencedMediaIds(
+    vaultId,
+    notes.map((n) => String(n.BodyMarkdown || ''))
   );
 
   const [mediaRows] = await pool.execute<RowDataPacket[]>(
@@ -642,6 +677,8 @@ export async function exportVaultStaticWiki(
   const mediaRelById = new Map<number, string>();
   for (const m of mediaRows) {
     const id = Number(m.Id);
+    // Full export keeps every media file; partial export only referenced ones.
+    if (requested.length > 0 && !wantedMediaIds.has(id)) continue;
     const original = m.OriginalName ? String(m.OriginalName) : `file-${id}`;
     const base = safeZipEntryName(original).replace(/\s+/g, '_');
     const leaf = base.includes('/') ? base.split('/').pop()! : base;
