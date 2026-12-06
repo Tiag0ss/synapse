@@ -620,6 +620,9 @@ export default function VaultPmSettingsModal({
             reauth?: boolean;
             data?: {
               created?: number;
+              updated?: number;
+              deleted?: number;
+              detached?: number;
               skipped?: number;
               failed?: number;
               errors?: unknown[];
@@ -645,6 +648,9 @@ export default function VaultPmSettingsModal({
             finalMessage =
               t('status.bulkCreateSummary', {
                 created: d.created || 0,
+                updated: d.updated || 0,
+                deleted: d.deleted || 0,
+                detached: d.detached || 0,
                 skipped: d.skipped || 0,
                 failed: d.failed || 0,
               }) +
@@ -664,13 +670,24 @@ export default function VaultPmSettingsModal({
             type?: string;
             message?: string;
             reauth?: boolean;
-            data?: { created?: number; skipped?: number; failed?: number; errors?: unknown[] };
+            data?: {
+              created?: number;
+              updated?: number;
+              deleted?: number;
+              detached?: number;
+              skipped?: number;
+              failed?: number;
+              errors?: unknown[];
+            };
           };
           if (event.type === 'done') {
             const d = event.data || {};
             setStatus(
               t('status.bulkCreateSummary', {
                 created: d.created || 0,
+                updated: d.updated || 0,
+                deleted: d.deleted || 0,
+                detached: d.detached || 0,
                 skipped: d.skipped || 0,
                 failed: d.failed || 0,
               }) +

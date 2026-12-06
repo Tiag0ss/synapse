@@ -605,6 +605,8 @@ export type PmTaskSummary = {
   StatusIsInProgress?: number | boolean | null;
   /** Joined from task status catalog on project task list */
   StatusHideFromPlanningAndStatistics?: number | boolean | null;
+  /** Parent in Myelin hierarchy (project task list / t.*). */
+  ParentTaskId?: number | null;
   SynapseVaultId?: number | null;
   SynapseNoteId?: number | null;
   SynapseMarkerId?: string | null;
@@ -634,6 +636,26 @@ export async function fetchPmProjectTasks(userId: number, projectId: number) {
     userId,
     `/api/tasks/project/${projectId}`
   );
+}
+
+/** Fetch one task by id (includes ProjectId). */
+export async function fetchPmTaskById(userId: number, taskId: number) {
+  return pmFetch<{
+    success?: boolean;
+    task?: { Id?: number; ProjectId?: number; TaskName?: string | null; ParentTaskId?: number | null };
+  }>(userId, `/api/tasks/${taskId}`);
+}
+
+/** Resolve the Myelin project id that owns a task (source of truth for subtask creates). */
+export async function resolvePmTaskProjectId(
+  userId: number,
+  taskId: number
+): Promise<number | null> {
+  const res = await fetchPmTaskById(userId, taskId);
+  if (!res.ok) return null;
+  const raw = res.data.task?.ProjectId ?? (res.data as { ProjectId?: number }).ProjectId;
+  const projectId = Number(raw);
+  return Number.isFinite(projectId) && projectId > 0 ? projectId : null;
 }
 
 /** List sprints for a PM project. */
@@ -739,6 +761,10 @@ export function normalizePmProjectTasks(data: unknown): PmTaskSummary[] {
           t.hideFromPlanningAndStatistics;
         if (raw == null) return null;
         return Number(raw) === 1 ? 1 : 0;
+      })(),
+      ParentTaskId: (() => {
+        const n = Number(t.ParentTaskId ?? t.parentTaskId);
+        return Number.isFinite(n) && n > 0 ? n : null;
       })(),
       SynapseVaultId: t.SynapseVaultId != null ? Number(t.SynapseVaultId) : t.synapseVaultId != null ? Number(t.synapseVaultId) : null,
       SynapseNoteId: t.SynapseNoteId != null ? Number(t.SynapseNoteId) : t.synapseNoteId != null ? Number(t.synapseNoteId) : null,
@@ -1126,14 +1152,15 @@ export async function createPmTask(
         });
   if (assignedTo != null) payload.assignedTo = assignedTo;
 
-  const created = await pmFetch<{ taskId?: number; id?: number; data?: { Id?: number } }>(
-    userId,
-    '/api/tasks',
-    {
-      method: 'POST',
-      body: JSON.stringify(payload),
-    }
-  );
+  const created = await pmFetch<{
+    taskId?: number;
+    id?: number;
+    data?: { Id?: number; parentTaskId?: number; estimatedHours?: number; hasAllocations?: boolean };
+    code?: string;
+  }>(userId, '/api/tasks', {
+    method: 'POST',
+    body: JSON.stringify(payload),
+  });
 
   const sprintId =
     body.sprintId != null && Number.isFinite(Number(body.sprintId)) && Number(body.sprintId) > 0
@@ -1158,12 +1185,77 @@ export async function createPmTask(
   return created;
 }
 
+export type SubtaskPlanningAction = 'keep' | 'distribute' | 'rollup';
+
+export async function createPmSubtasksBatch(
+  userId: number,
+  parentTaskId: number,
+  body: {
+    subtaskPlanningAction: SubtaskPlanningAction;
+    subtasks: Array<{
+      taskName: string;
+      estimatedHours?: number | null;
+      description?: string;
+      status?: number;
+      priority?: number;
+      assignedTo?: number | null;
+      synapseVaultId?: number;
+      synapseNoteId?: number;
+      synapseMarkerId?: string;
+      synapseNoteUrl?: string;
+    }>;
+    sprintId?: number | null;
+  }
+) {
+  const created = await pmFetch<{
+    success?: boolean;
+    data?: {
+      children?: Array<{ Id?: number }>;
+      estimateMode?: string;
+    };
+    message?: string;
+    code?: string;
+  }>(userId, `/api/tasks/${parentTaskId}/subtasks/batch`, {
+    method: 'POST',
+    body: JSON.stringify({
+      subtaskPlanningAction: body.subtaskPlanningAction,
+      subtasks: body.subtasks,
+    }),
+  });
+
+  const sprintId =
+    body.sprintId != null && Number.isFinite(Number(body.sprintId)) && Number(body.sprintId) > 0
+      ? Number(body.sprintId)
+      : null;
+  if (created.ok && sprintId != null) {
+    const childIds = (created.data.data?.children || [])
+      .map((c) => Number(c.Id))
+      .filter((id) => Number.isFinite(id) && id > 0);
+    if (childIds.length > 0) {
+      const assigned = await assignPmTasksToSprint(userId, sprintId, childIds);
+      if (!assigned.ok) {
+        logger.warn('Created PM subtasks but failed to assign sprint', {
+          parentTaskId,
+          sprintId,
+          message: assigned.data.message,
+        });
+      }
+    }
+  }
+
+  return created;
+}
+
 export async function updatePmTask(
   userId: number,
   taskId: number,
   body: {
     status?: number;
     taskName?: string;
+    estimatedHours?: number | null;
+    unscheduledWork?: boolean;
+    /** Set `null` to detach from parent (top-level task). */
+    parentTaskId?: number | null;
     synapseVaultId?: number;
     synapseNoteId?: number;
     synapseMarkerId?: string;
@@ -1175,6 +1267,34 @@ export async function updatePmTask(
   return pmFetch<{ success?: boolean }>(userId, `/api/tasks/${taskId}`, {
     method: 'PUT',
     body: JSON.stringify(body),
+  });
+}
+
+/** Delete a Myelin task. By default Myelin also deletes descendant subtasks. */
+export async function deletePmTask(
+  userId: number,
+  taskId: number,
+  opts?: { deleteSubtasks?: boolean }
+) {
+  const deleteSubtasks = opts?.deleteSubtasks !== false;
+  const qs = deleteSubtasks ? '' : '?deleteSubtasks=false';
+  return pmFetch<{ success?: boolean }>(userId, `/api/tasks/${taskId}${qs}`, {
+    method: 'DELETE',
+  });
+}
+
+/**
+ * Re-apply child estimated hours + re-split parent allocation headers.
+ * Child hours must sum exactly to the parent allocation pool (or estimate).
+ */
+export async function redistributePmSubtasks(
+  userId: number,
+  parentTaskId: number,
+  children: Array<{ taskId: number; estimatedHours: number }>
+) {
+  return pmFetch<{ success?: boolean }>(userId, `/api/tasks/${parentTaskId}/subtasks/redistribute`, {
+    method: 'POST',
+    body: JSON.stringify({ children }),
   });
 }
 

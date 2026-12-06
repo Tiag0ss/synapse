@@ -405,6 +405,101 @@ export async function linkCheckboxToPmTask(params: {
   };
 }
 
+/** Associate an existing Synapse-free PM task with the note itself (note-level link). */
+export async function linkNoteToPmTask(params: {
+  vaultId: number;
+  noteId: number;
+  pmTaskId: number;
+  pmProjectId: number;
+  pmUserId: number;
+  defaultProjectId: number;
+}): Promise<{
+  pmTaskId: number;
+  pmProjectId: number;
+  openUrl: string;
+  alreadyLinked: boolean;
+}> {
+  const [notes] = await pool.execute<RowDataPacket[]>(
+    'SELECT Id, PmTaskId FROM Notes WHERE Id = ? AND VaultId = ? AND DeletedAt IS NULL',
+    [params.noteId, params.vaultId]
+  );
+  if (!notes.length) {
+    throw Object.assign(new Error('Note not found'), { status: 404 });
+  }
+
+  const existing =
+    notes[0].PmTaskId != null && Number(notes[0].PmTaskId) > 0
+      ? Number(notes[0].PmTaskId)
+      : null;
+  if (existing) {
+    throw Object.assign(new Error('Note already linked to a Myelin task'), {
+      status: 409,
+      data: {
+        pmTaskId: existing,
+        openUrl: buildPmTaskOpenUrl(params.pmProjectId || params.defaultProjectId, existing),
+      },
+    });
+  }
+
+  const vaultLinked = await linkedPmTaskIdsInVault(params.vaultId);
+  const reuseInVault = vaultLinked.has(params.pmTaskId);
+  let linkedProjectId = params.pmProjectId > 0 ? params.pmProjectId : params.defaultProjectId;
+
+  if (!reuseInVault) {
+    const resolved = await resolvePmTaskForLink({
+      pmUserId: params.pmUserId,
+      pmTaskId: params.pmTaskId,
+      pmProjectId: params.pmProjectId,
+      defaultProjectId: params.defaultProjectId,
+    });
+    if (!resolved) {
+      throw Object.assign(new Error('Myelin task not found in the selected project'), { status: 404 });
+    }
+    linkedProjectId = resolved.projectId;
+
+    if (isPmTaskSynapseLinked(resolved.task)) {
+      throw Object.assign(new Error('Myelin task already has a Synapse reference'), { status: 409 });
+    }
+
+    const exclude = await linkedPmTaskIdsInSynapse();
+    if (exclude.has(params.pmTaskId)) {
+      throw Object.assign(new Error('Myelin task is already linked in Synapse'), { status: 409 });
+    }
+
+    const synapseNoteUrl = buildSynapseNoteUrl(params.vaultId, params.noteId);
+    const upd = await updatePmTask(params.pmUserId, params.pmTaskId, {
+      synapseVaultId: params.vaultId,
+      synapseNoteId: params.noteId,
+      synapseNoteUrl,
+    });
+    if (!upd.ok) {
+      throw Object.assign(new Error(upd.data.message || 'Failed to set Synapse refs on Myelin task'), {
+        status: upd.status || 502,
+      });
+    }
+  }
+
+  await pool.execute(
+    `UPDATE Notes SET PmTaskId = ?, PmProjectId = ?, PmTaskLinkedAt = CURRENT_TIMESTAMP
+     WHERE Id = ? AND VaultId = ?`,
+    [params.pmTaskId, linkedProjectId, params.noteId, params.vaultId]
+  );
+
+  logger.info('Linked note to existing PM task', {
+    noteId: params.noteId,
+    pmTaskId: params.pmTaskId,
+    pmProjectId: linkedProjectId,
+    reuseInVault,
+  });
+
+  return {
+    pmTaskId: params.pmTaskId,
+    pmProjectId: linkedProjectId,
+    openUrl: buildPmTaskOpenUrl(linkedProjectId, params.pmTaskId),
+    alreadyLinked: false,
+  };
+}
+
 export async function unlinkCheckboxFromPmTask(params: {
   vaultId: number;
   noteId: number;

@@ -10,14 +10,23 @@ import { listNoteTaskCandidates, type NoteTaskCandidate } from './noteTasks';
 import {
   buildPmTaskOpenUrl,
   buildSynapseNoteUrl,
+  createPmSubtasksBatch,
   createPmTask,
+  deletePmTask,
   fetchPmProjectTasks,
   fetchPmTaskPriorities,
   fetchPmTaskStatuses,
+  normalizePmProjectTasks,
   normalizePmTaskStatusList,
+  redistributePmSubtasks,
+  resolvePmTaskProjectId,
   resolvePmTaskStatusId,
+  updatePmTask,
   type PmTaskStatusValue,
+  type PmTaskSummary,
+  type SubtaskPlanningAction,
 } from './pmClient';
+import { normalizePmMatchKey } from './linkCheckboxMatch';
 import { markdownToPmDescriptionHtml, type MarkdownNoteRef } from './markdown';
 import { snapshotRevision } from './notesGraph';
 import { stripMarkdownToPlainText } from './plainText';
@@ -103,6 +112,88 @@ function estimateCreateFields(box: NoteTaskCandidate): {
   return out;
 }
 
+/** Push name + estimate hours from a linked checkbox/YAML todo onto its Myelin task. */
+async function syncLinkedCheckboxToPm(params: {
+  pmUserId: number;
+  taskId: number;
+  box: NoteTaskCandidate;
+  noteTitle: string;
+}): Promise<boolean> {
+  const estimateFields = estimateCreateFields(params.box);
+  const body: {
+    taskName: string;
+    estimatedHours?: number | null;
+    unscheduledWork?: boolean;
+  } = {
+    taskName: taskNameForPm(params.box, params.noteTitle),
+  };
+  if (estimateFields.estimatedHours != null) {
+    // Myelin often mirrors story points from hours on create; keep estimate authoritative.
+    body.estimatedHours = estimateFields.estimatedHours;
+  } else if (estimateFields.unscheduledWork === true) {
+    body.unscheduledWork = true;
+  }
+  const res = await updatePmTask(params.pmUserId, params.taskId, body);
+  if (!res.ok) {
+    logger.warn('Failed to sync linked checkbox to Myelin', {
+      taskId: params.taskId,
+      estimatedHours: body.estimatedHours ?? null,
+      message: res.data?.message,
+    });
+    return false;
+  }
+  logger.info('Synced linked checkbox to Myelin', {
+    taskId: params.taskId,
+    estimatedHours: body.estimatedHours ?? null,
+    taskName: body.taskName,
+  });
+  return true;
+}
+
+/**
+ * After PUT hours on linked children, re-split parent allocations when the note
+ * children's hours still sum to the parent pool (keep/distribute parents).
+ */
+async function maybeRedistributeSyncedChildren(params: {
+  pmUserId: number;
+  noteId: number;
+  noteTitle: string;
+  parentTaskId: number;
+  candidates: NoteTaskCandidate[];
+  links: LinkedRow[];
+}): Promise<boolean> {
+  const children: Array<{ taskId: number; estimatedHours: number }> = [];
+  for (const box of params.candidates) {
+    const existing = findExistingLink(params.noteId, box, params.links);
+    if (!existing) continue;
+    const hours = estimateCreateFields(box).estimatedHours;
+    if (hours == null || !Number.isFinite(hours)) {
+      // Missing hours → cannot redistribute against a fixed pool.
+      return false;
+    }
+    children.push({ taskId: existing.PmTaskId, estimatedHours: hours });
+  }
+  if (children.length === 0) return false;
+
+  const res = await redistributePmSubtasks(params.pmUserId, params.parentTaskId, children);
+  if (!res.ok) {
+    // Common when sum ≠ allocation pool — EstimatedHours PUTs still applied.
+    logger.info('Skipped Myelin redistribute after hour sync', {
+      parentTaskId: params.parentTaskId,
+      noteId: params.noteId,
+      childCount: children.length,
+      message: res.data?.message,
+    });
+    return false;
+  }
+  logger.info('Redistributed Myelin child hours after sync', {
+    parentTaskId: params.parentTaskId,
+    noteId: params.noteId,
+    childCount: children.length,
+  });
+  return true;
+}
+
 function statusIdForCandidate(
   statusList: PmTaskStatusValue[],
   box: NoteTaskCandidate
@@ -151,8 +242,18 @@ export function pushIndentStack(stack: IndentStackEntry[], indent: number, pmTas
   stack.push({ indent, pmTaskId });
 }
 
+export type RemovedSubtaskAction = 'delete' | 'detach';
+
+export type RemovedSubtaskInfo = {
+  taskId: number;
+  taskName: string;
+};
+
 export type PushMissingResult = {
   created: number;
+  updated: number;
+  deleted: number;
+  detached: number;
   skipped: number;
   failed: number;
   errors: Array<{ noteId: number; noteTitle: string; index: number; message: string }>;
@@ -307,6 +408,120 @@ export async function clearCheckboxPmLink(noteId: number, markerId: string): Pro
   );
 }
 
+async function clearCheckboxPmLinksByTaskIds(noteId: number, taskIds: number[]): Promise<void> {
+  if (!taskIds.length) return;
+  const placeholders = taskIds.map(() => '?').join(',');
+  await pool.execute(
+    `UPDATE NoteCheckboxTasks
+     SET PmTaskId = NULL, PmProjectId = NULL, PmTaskLinkedAt = NULL
+     WHERE NoteId = ? AND PmTaskId IN (${placeholders})`,
+    [noteId, ...taskIds]
+  );
+}
+
+/**
+ * Myelin children of the note task that still look Synapse-owned but no longer
+ * match a checkbox/YAML todo present in the note body (after relink).
+ */
+function findRemovedNoteSubtasks(params: {
+  noteId: number;
+  notePmTaskId: number;
+  candidates: NoteTaskCandidate[];
+  links: LinkedRow[];
+  projectTasks: PmTaskSummary[];
+}): RemovedSubtaskInfo[] {
+  const keptPmIds = new Set<number>();
+  for (const box of params.candidates) {
+    const existing = findExistingLink(params.noteId, box, params.links);
+    if (existing) keptPmIds.add(existing.PmTaskId);
+  }
+
+  const linkByTaskId = new Map(params.links.map((l) => [l.PmTaskId, l]));
+  const removed = new Map<number, string>();
+
+  for (const t of params.projectTasks) {
+    const id = Number(t.Id);
+    if (!Number.isFinite(id) || id <= 0) continue;
+    if (id === params.notePmTaskId) continue;
+    if (Number(t.ParentTaskId) !== params.notePmTaskId) continue;
+    if (keptPmIds.has(id)) continue;
+    const fromThisNote =
+      Number(t.SynapseNoteId) === params.noteId || linkByTaskId.has(id);
+    if (!fromThisNote) continue;
+    removed.set(
+      id,
+      String(t.TaskName || linkByTaskId.get(id)?.Text || `#${id}`).slice(0, 200)
+    );
+  }
+
+  for (const link of params.links) {
+    if (keptPmIds.has(link.PmTaskId)) continue;
+    if (removed.has(link.PmTaskId)) continue;
+    const stillInBody = params.candidates.some(
+      (box) =>
+        (box.markerId && box.markerId === link.MarkerId) ||
+        checkboxTextKey(params.noteId, box.text) ===
+          checkboxTextKey(params.noteId, link.Text)
+    );
+    if (stillInBody) continue;
+    const t = params.projectTasks.find((row) => Number(row.Id) === link.PmTaskId);
+    removed.set(link.PmTaskId, String(t?.TaskName || link.Text || `#${link.PmTaskId}`).slice(0, 200));
+  }
+
+  return [...removed.entries()].map(([taskId, taskName]) => ({ taskId, taskName }));
+}
+
+async function applyRemovedNoteSubtasks(params: {
+  pmUserId: number;
+  noteId: number;
+  action: RemovedSubtaskAction;
+  removed: RemovedSubtaskInfo[];
+}): Promise<{ deleted: number; detached: number; failed: number; errors: PushMissingResult['errors'] }> {
+  let deleted = 0;
+  let detached = 0;
+  let failed = 0;
+  const errors: PushMissingResult['errors'] = [];
+  const clearedIds: number[] = [];
+
+  for (const item of params.removed) {
+    if (params.action === 'delete') {
+      const res = await deletePmTask(params.pmUserId, item.taskId, { deleteSubtasks: true });
+      if (!res.ok) {
+        failed += 1;
+        errors.push({
+          noteId: params.noteId,
+          noteTitle: '',
+          index: -1,
+          message: res.data.message || `Could not delete Myelin task #${item.taskId}`,
+        });
+        continue;
+      }
+      deleted += 1;
+      clearedIds.push(item.taskId);
+    } else {
+      const res = await updatePmTask(params.pmUserId, item.taskId, {
+        parentTaskId: null,
+        clearSynapseLink: true,
+      });
+      if (!res.ok) {
+        failed += 1;
+        errors.push({
+          noteId: params.noteId,
+          noteTitle: '',
+          index: -1,
+          message: res.data.message || `Could not detach Myelin task #${item.taskId}`,
+        });
+        continue;
+      }
+      detached += 1;
+      clearedIds.push(item.taskId);
+    }
+  }
+
+  await clearCheckboxPmLinksByTaskIds(params.noteId, clearedIds);
+  return { deleted, detached, failed, errors };
+}
+
 function findExistingLink(
   noteId: number,
   box: { markerId: string | null; text: string },
@@ -349,6 +564,186 @@ export async function persistCheckboxLink(params: {
 }
 
 /**
+ * Re-attach Synapse checkbox rows to existing Myelin children of the note task
+ * (by marker, then by normalized name). Also recovers orphaned top-level tasks
+ * that were created with this note's Synapse refs but without ParentTaskId.
+ */
+async function relinkCheckboxesToNoteChildren(params: {
+  noteId: number;
+  noteTitle: string;
+  notePmTaskId: number;
+  projectId: number;
+  candidates: NoteTaskCandidate[];
+  projectTasks: PmTaskSummary[];
+}): Promise<{ linked: number; childCount: number }> {
+  const children = params.projectTasks.filter(
+    (t) => Number(t.ParentTaskId) === params.notePmTaskId
+  );
+  const orphans = params.projectTasks.filter((t) => {
+    if (Number(t.Id) === params.notePmTaskId) return false;
+    if (Number(t.ParentTaskId) === params.notePmTaskId) return false;
+    if (Number(t.SynapseNoteId) !== params.noteId) return false;
+    return true;
+  });
+  const poolTasks = [...children, ...orphans];
+  const childCount = children.length;
+  if (!poolTasks.length) return { linked: 0, childCount };
+
+  const links = await linkRowsForNote(params.noteId);
+  const used = new Set(links.map((l) => l.PmTaskId));
+  let linked = 0;
+
+  for (const box of params.candidates) {
+    const markerId = box.markerId;
+    if (!markerId) continue;
+    if (findExistingLink(params.noteId, box, links)) continue;
+
+    const byMarker = poolTasks.find(
+      (t) =>
+        !used.has(Number(t.Id)) &&
+        t.SynapseMarkerId != null &&
+        String(t.SynapseMarkerId) === markerId
+    );
+    const nameKey = normalizePmMatchKey(taskNameForPm(box, params.noteTitle));
+    const byName =
+      byMarker ||
+      (nameKey
+        ? poolTasks.find(
+            (t) =>
+              !used.has(Number(t.Id)) &&
+              normalizePmMatchKey(String(t.TaskName || '')) === nameKey
+          )
+        : undefined);
+    const match = byName;
+    if (!match) continue;
+
+    const taskId = Number(match.Id);
+    await persistCheckboxLink({
+      noteId: params.noteId,
+      markerId,
+      text: box.text,
+      checked: box.checked,
+      taskId,
+      projectId: params.projectId,
+    });
+    // If this was an orphan top-level create, leave ParentTaskId fix to Myelin UI for now —
+    // Synapse only restores the NoteCheckboxTasks link so we stop re-creating.
+    used.add(taskId);
+    links.push({ MarkerId: markerId, Text: box.text, PmTaskId: taskId });
+    linked += 1;
+  }
+
+  if (linked > 0) {
+    logger.info('Relinked note checkboxes to existing Myelin children/orphans', {
+      noteId: params.noteId,
+      notePmTaskId: params.notePmTaskId,
+      linked,
+      childCount,
+      orphanCandidates: orphans.length,
+    });
+  }
+  return { linked, childCount };
+}
+
+/**
+ * After relink: require delete/detach for Synapse-owned note children missing from the body.
+ */
+async function reconcileRemovedNoteSubtasks(params: {
+  noteId: number;
+  noteTitle: string;
+  notePmTaskId: number;
+  pmUserId: number;
+  candidates: NoteTaskCandidate[];
+  projectTasks: PmTaskSummary[];
+  removedSubtaskAction?: RemovedSubtaskAction;
+  result: PushMissingResult;
+}): Promise<void> {
+  const links = await linkRowsForNote(params.noteId);
+  const removed = findRemovedNoteSubtasks({
+    noteId: params.noteId,
+    notePmTaskId: params.notePmTaskId,
+    candidates: params.candidates,
+    links,
+    projectTasks: params.projectTasks,
+  });
+  if (!removed.length) return;
+
+  if (!params.removedSubtaskAction) {
+    throw Object.assign(
+      new Error(
+        'Some Myelin subtasks are no longer in this note. Choose whether to delete them or detach them from the note task.'
+      ),
+      {
+        status: 409,
+        code: 'REMOVED_SUBTASKS_CHOICE_REQUIRED',
+        data: { removed, count: removed.length },
+      }
+    );
+  }
+
+  const applied = await applyRemovedNoteSubtasks({
+    pmUserId: params.pmUserId,
+    noteId: params.noteId,
+    action: params.removedSubtaskAction,
+    removed,
+  });
+  params.result.deleted += applied.deleted;
+  params.result.detached += applied.detached;
+  params.result.failed += applied.failed;
+  for (const err of applied.errors) {
+    params.result.errors.push({
+      ...err,
+      noteTitle: err.noteTitle || params.noteTitle,
+    });
+  }
+  logger.info('Reconciled removed note subtasks in Myelin', {
+    noteId: params.noteId,
+    notePmTaskId: params.notePmTaskId,
+    action: params.removedSubtaskAction,
+    deleted: applied.deleted,
+    detached: applied.detached,
+    failed: applied.failed,
+  });
+}
+
+/**
+ * Prefer the Myelin project of the note-level parent task over the vault default.
+ * Creating children with the vault project while ParentTaskId lives elsewhere orphans them in Myelin.
+ */
+async function resolveNotePushProjectId(params: {
+  pmUserId: number;
+  noteId: number;
+  notePmTaskId: number | null;
+  notePmProjectId: number | null;
+  vaultProjectId: number;
+}): Promise<number> {
+  if (params.notePmTaskId) {
+    const fromParent = await resolvePmTaskProjectId(params.pmUserId, params.notePmTaskId);
+    if (fromParent) {
+      if (fromParent !== params.vaultProjectId) {
+        logger.warn('Note parent Myelin task is in a different project than the vault; using parent project', {
+          noteId: params.noteId,
+          notePmTaskId: params.notePmTaskId,
+          parentProjectId: fromParent,
+          vaultProjectId: params.vaultProjectId,
+        });
+      }
+      if (params.notePmProjectId !== fromParent) {
+        await pool.execute('UPDATE Notes SET PmProjectId = ? WHERE Id = ?', [
+          fromParent,
+          params.noteId,
+        ]);
+      }
+      return fromParent;
+    }
+  }
+  if (params.notePmProjectId && params.notePmProjectId > 0) {
+    return params.notePmProjectId;
+  }
+  return params.vaultProjectId;
+}
+
+/**
  * Ensure markers, then create missing PM tasks for one note in document order
  * so nested checkboxes become Planner subtasks (parentTaskId).
  */
@@ -360,21 +755,49 @@ export async function pushMissingCheckboxTasksForNote(params: {
   noteVisibility: string | null;
   bodyMarkdown: string;
   notePmTaskId: number | null;
+  /** Stored Notes.PmProjectId when known (may differ from vault project). */
+  notePmProjectId?: number | null;
   pmUserId: number;
   projectId: number;
   statusList: PmTaskStatusValue[];
   priorityId: number;
   /** When set, stale Synapse links (PM task deleted) are cleared and recreated. */
   projectTaskIds?: Set<number> | null;
+  /**
+   * Required when Myelin returns SUBTASK_PLANNING_CHOICE_REQUIRED for nested creates
+   * (planned / budgeted parent). Uses POST /api/tasks/{parent}/subtasks/batch.
+   */
+  subtaskPlanningAction?: SubtaskPlanningAction;
+  /**
+   * When Myelin children of the note task no longer exist in the note, required to
+   * either delete them or detach them from the parent. Without it → 409.
+   */
+  removedSubtaskAction?: RemovedSubtaskAction;
   onItem?: (label: string) => void | Promise<void>;
 }): Promise<PushMissingResult & { bodyMarkdown: string }> {
   const result: PushMissingResult = {
     created: 0,
+    updated: 0,
+    deleted: 0,
+    detached: 0,
     skipped: 0,
     failed: 0,
     errors: [],
     createdTaskIds: [],
   };
+
+  const projectId = await resolveNotePushProjectId({
+    pmUserId: params.pmUserId,
+    noteId: params.noteId,
+    notePmTaskId: params.notePmTaskId,
+    notePmProjectId: params.notePmProjectId ?? null,
+    vaultProjectId: params.projectId,
+  });
+  // Always load ids from the project we will create into (not the vault default alone).
+  const projectTaskIds =
+    projectId === params.projectId && params.projectTaskIds != null
+      ? params.projectTaskIds
+      : await loadProjectTaskIdSet(params.pmUserId, projectId);
 
   let body = params.bodyMarkdown;
   let bodyChanged = false;
@@ -414,10 +837,320 @@ export async function pushMissingCheckboxTasksForNote(params: {
   }
 
   const candidates = listNoteTaskCandidates(body);
-  const links = await linkRowsForNote(params.noteId);
   const synapseNoteUrl = buildSynapseNoteUrl(params.vaultId, params.noteId);
+  /** Stack sentinel: this checkbox is queued for create this wave (children must wait). */
+  const PENDING_CREATE = -1;
+
+  type PendingSubtask = {
+    box: NoteTaskCandidate;
+    markerId: string;
+    statusId: number;
+    estimateFields: { estimatedHours?: number; unscheduledWork?: boolean };
+    description: string;
+  };
+
+  const resolveBatchParent = (
+    stack: IndentStackEntry[],
+    notePmTaskId: number | null
+  ): number | null | 'wait' => {
+    for (let i = stack.length - 1; i >= 0; i--) {
+      const id = stack[i].pmTaskId;
+      if (id === PENDING_CREATE) return 'wait';
+      if (id) return id;
+    }
+    return notePmTaskId;
+  };
+
+  /**
+   * Myelin keep/distribute require ALL new siblings in one POST …/subtasks/batch
+   * so child hours can sum to the allocation pool. Create in waves when nesting.
+   *
+   * Append (parent already has children): do NOT use batch+keep — Myelin wrongly
+   * requires the new batch alone to sum to the full allocation pool. Sync hours via
+   * PUT and create missing children with POST /api/tasks instead (fall through).
+   */
+  let appendExistingChildren = false;
+  if (params.notePmTaskId) {
+    const res = await fetchPmProjectTasks(params.pmUserId, projectId);
+    if (res.ok) {
+      const projectTasks = normalizePmProjectTasks(res.data);
+      const relinked = await relinkCheckboxesToNoteChildren({
+        noteId: params.noteId,
+        noteTitle: params.noteTitle,
+        notePmTaskId: params.notePmTaskId,
+        projectId: projectId,
+        candidates,
+        projectTasks,
+      });
+      result.skipped += relinked.linked;
+      await reconcileRemovedNoteSubtasks({
+        noteId: params.noteId,
+        noteTitle: params.noteTitle,
+        notePmTaskId: params.notePmTaskId,
+        pmUserId: params.pmUserId,
+        candidates,
+        projectTasks,
+        removedSubtaskAction: params.removedSubtaskAction,
+        result,
+      });
+      appendExistingChildren = relinked.childCount > 0;
+      for (const t of projectTasks) {
+        const id = Number(t.Id);
+        if (Number.isFinite(id) && id > 0) projectTaskIds?.add(id);
+      }
+    }
+  }
+
+  if (params.subtaskPlanningAction && !appendExistingChildren) {
+    let action = params.subtaskPlanningAction;
+    const sprintId = await vaultDefaultSprintId(params.vaultId);
+    // Snapshot of project tasks + ids created in this run. Without the latter, wave 2+
+    // would treat brand-new PM ids as "stale", clear Synapse links, and recreate forever.
+    const knownPmTaskIds =
+      projectTaskIds != null ? new Set(projectTaskIds) : null;
+
+    let wave = 0;
+    while (wave++ < 32) {
+      const links = await linkRowsForNote(params.noteId);
+      const stack: IndentStackEntry[] = [];
+      const byParent = new Map<number, PendingSubtask[]>();
+      let createdThisWave = 0;
+
+      for (const box of candidates) {
+        const markerId = box.markerId;
+        if (!markerId) {
+          if (wave === 1) {
+            result.failed += 1;
+            result.errors.push({
+              noteId: params.noteId,
+              noteTitle: params.noteTitle,
+              index: box.index,
+              message:
+                box.source === 'frontmatter'
+                  ? 'Frontmatter todo missing id'
+                  : 'Checkbox missing marker',
+            });
+          }
+          continue;
+        }
+
+        while (stack.length && stack[stack.length - 1].indent >= box.indent) {
+          stack.pop();
+        }
+
+        const existing = findExistingLink(params.noteId, box, links);
+        if (box.checked && !existing) {
+          if (wave === 1) result.skipped += 1;
+          stack.push({ indent: box.indent, pmTaskId: null });
+          continue;
+        }
+        if (existing) {
+          const stale =
+            knownPmTaskIds != null && !knownPmTaskIds.has(existing.PmTaskId);
+          if (stale) {
+            await clearCheckboxPmLink(params.noteId, existing.MarkerId);
+            const idx = links.findIndex((l) => l.MarkerId === existing.MarkerId);
+            if (idx >= 0) links.splice(idx, 1);
+          } else {
+            if (existing.MarkerId !== markerId) {
+              await persistCheckboxLink({
+                noteId: params.noteId,
+                markerId,
+                text: box.text,
+                checked: box.checked,
+                taskId: existing.PmTaskId,
+                projectId: projectId,
+              });
+              await clearCheckboxPmLink(params.noteId, existing.MarkerId);
+              const idx = links.findIndex((l) => l.MarkerId === existing.MarkerId);
+              if (idx >= 0) links.splice(idx, 1);
+              links.push({
+                MarkerId: markerId,
+                Text: box.text,
+                PmTaskId: existing.PmTaskId,
+              });
+            }
+            if (wave === 1) {
+              await persistCheckboxLink({
+                noteId: params.noteId,
+                markerId,
+                text: box.text,
+                checked: box.checked,
+                taskId: existing.PmTaskId,
+                projectId: projectId,
+              });
+              const synced = await syncLinkedCheckboxToPm({
+                pmUserId: params.pmUserId,
+                taskId: existing.PmTaskId,
+                box,
+                noteTitle: params.noteTitle,
+              });
+              if (synced) result.updated += 1;
+              else {
+                result.failed += 1;
+                result.errors.push({
+                  noteId: params.noteId,
+                  noteTitle: params.noteTitle,
+                  index: box.index,
+                  message: 'Could not sync hours/name to Myelin for linked checkbox',
+                });
+              }
+            }
+            stack.push({ indent: box.indent, pmTaskId: existing.PmTaskId });
+            continue;
+          }
+        }
+
+        const parentTaskId = resolveBatchParent(stack, params.notePmTaskId);
+        if (parentTaskId === 'wait') {
+          stack.push({ indent: box.indent, pmTaskId: PENDING_CREATE });
+          continue;
+        }
+        if (!parentTaskId) {
+          // Never create top-level orphans when syncing under a note task — that buried
+          // unfindable vault tasks. Skip until the note-level parent exists.
+          if (params.notePmTaskId) {
+            result.failed += 1;
+            result.errors.push({
+              noteId: params.noteId,
+              noteTitle: params.noteTitle,
+              index: box.index,
+              message: 'Could not resolve parent Myelin task for checkbox (nested under a pending parent?)',
+            });
+            stack.push({ indent: box.indent, pmTaskId: null });
+            continue;
+          }
+          result.failed += 1;
+          result.errors.push({
+            noteId: params.noteId,
+            noteTitle: params.noteTitle,
+            index: box.index,
+            message: 'Link or create the note-level Myelin task before creating checkbox subtasks',
+          });
+          stack.push({ indent: box.indent, pmTaskId: null });
+          continue;
+        }
+
+        const statusId = statusIdForCandidate(params.statusList, box);
+        if (!statusId) {
+          result.failed += 1;
+          result.errors.push({
+            noteId: params.noteId,
+            noteTitle: params.noteTitle,
+            index: box.index,
+            message: 'Could not resolve PM task status',
+          });
+          stack.push({ indent: box.indent, pmTaskId: null });
+          continue;
+        }
+
+        const estimateFields = estimateCreateFields(box);
+        if (
+          action === 'distribute' &&
+          (estimateFields.estimatedHours == null || !Number.isFinite(estimateFields.estimatedHours))
+        ) {
+          throw Object.assign(
+            new Error(
+              'Distribute requires estimate hours on each checkbox. Set hours on the note tasks, then retry.'
+            ),
+            { status: 400, code: 'SUBTASK_HOURS_MISMATCH' }
+          );
+        }
+
+        const description =
+          box.source === 'frontmatter'
+            ? `<p>From Synapse note <strong>${params.noteTitle}</strong> (YAML todo)</p>`
+            : `<p>From Synapse note <strong>${params.noteTitle}</strong></p>`;
+        const list = byParent.get(parentTaskId) || [];
+        list.push({ box, markerId, statusId, estimateFields, description });
+        byParent.set(parentTaskId, list);
+        stack.push({ indent: box.indent, pmTaskId: PENDING_CREATE });
+      }
+
+      if (byParent.size === 0) {
+        // Nothing left to batch (nested waits resolve on later waves only if parents were created).
+        if (createdThisWave === 0) break;
+        continue;
+      }
+
+      for (const [parentTaskId, pending] of byParent) {
+        for (const item of pending) {
+          await params.onItem?.(item.box.text.slice(0, 80) || params.noteTitle);
+        }
+        const batchBody = {
+          subtasks: pending.map((item) => ({
+            taskName: taskNameForPm(item.box, params.noteTitle),
+            description: item.description,
+            status: item.statusId,
+            priority: params.priorityId,
+            estimatedHours: item.estimateFields.estimatedHours ?? null,
+            synapseVaultId: params.vaultId,
+            synapseNoteId: params.noteId,
+            synapseMarkerId: item.markerId,
+            synapseNoteUrl,
+          })),
+          sprintId,
+        };
+        let batch = await createPmSubtasksBatch(params.pmUserId, parentTaskId, {
+          subtaskPlanningAction: action,
+          ...batchBody,
+        });
+        // Parent already has children — Myelin rejects distribute; retry as keep (maps to fixed/rollup).
+        if (
+          !batch.ok &&
+          (batch.data as { code?: string }).code === 'DISTRIBUTE_REQUIRES_REDISTRIBUTE'
+        ) {
+          action = 'keep';
+          batch = await createPmSubtasksBatch(params.pmUserId, parentTaskId, {
+            subtaskPlanningAction: 'keep',
+            ...batchBody,
+          });
+        }
+        if (!batch.ok) {
+          const code = (batch.data as { code?: string }).code;
+          const data = (batch.data as { data?: unknown }).data;
+          throw Object.assign(new Error(batch.data.message || 'Failed to create PM subtasks'), {
+            status: batch.status || 502,
+            code,
+            data,
+          });
+        }
+        const children = batch.data.data?.children || [];
+        for (let i = 0; i < pending.length; i++) {
+          const item = pending[i];
+          const taskId = Number(children[i]?.Id) || null;
+          if (!taskId) {
+            result.failed += 1;
+            result.errors.push({
+              noteId: params.noteId,
+              noteTitle: params.noteTitle,
+              index: item.box.index,
+              message: 'PM did not return task id for batched subtask',
+            });
+            continue;
+          }
+          await persistCheckboxLink({
+            noteId: params.noteId,
+            markerId: item.markerId,
+            text: item.box.text,
+            checked: item.box.checked,
+            taskId,
+            projectId: projectId,
+          });
+          knownPmTaskIds?.add(taskId);
+          result.created += 1;
+          result.createdTaskIds.push(taskId);
+          createdThisWave += 1;
+        }
+      }
+    }
+
+    return { ...result, bodyMarkdown: body };
+  }
+
+  // Relink + removed-subtask reconcile already ran above when notePmTaskId is set.
+  const links = await linkRowsForNote(params.noteId);
   const stack: IndentStackEntry[] = [];
-  const projectTaskIds = params.projectTaskIds;
 
   for (const box of candidates) {
     const markerId = box.markerId;
@@ -462,7 +1195,7 @@ export async function pushMissingCheckboxTasksForNote(params: {
             text: box.text,
             checked: box.checked,
             taskId: existing.PmTaskId,
-            projectId: params.projectId,
+            projectId: projectId,
           });
           await clearCheckboxPmLink(params.noteId, existing.MarkerId);
           const idx = links.findIndex((l) => l.MarkerId === existing.MarkerId);
@@ -473,7 +1206,31 @@ export async function pushMissingCheckboxTasksForNote(params: {
             PmTaskId: existing.PmTaskId,
           });
         }
-        result.skipped += 1;
+        // Keep stored label in sync so later text-key matches survive hour edits.
+        await persistCheckboxLink({
+          noteId: params.noteId,
+          markerId,
+          text: box.text,
+          checked: box.checked,
+          taskId: existing.PmTaskId,
+          projectId: projectId,
+        });
+        const synced = await syncLinkedCheckboxToPm({
+          pmUserId: params.pmUserId,
+          taskId: existing.PmTaskId,
+          box,
+          noteTitle: params.noteTitle,
+        });
+        if (synced) result.updated += 1;
+        else {
+          result.failed += 1;
+          result.errors.push({
+            noteId: params.noteId,
+            noteTitle: params.noteTitle,
+            index: box.index,
+            message: 'Could not sync hours/name to Myelin for linked checkbox',
+          });
+        }
         stack.push({ indent: box.indent, pmTaskId: existing.PmTaskId });
         continue;
       }
@@ -495,17 +1252,20 @@ export async function pushMissingCheckboxTasksForNote(params: {
     await params.onItem?.(box.text.slice(0, 80) || params.noteTitle);
 
     const sprintId = await vaultDefaultSprintId(params.vaultId);
+    const estimateFields = estimateCreateFields(box);
+    const description =
+      box.source === 'frontmatter'
+        ? `<p>From Synapse note <strong>${params.noteTitle}</strong> (YAML todo)</p>`
+        : `<p>From Synapse note <strong>${params.noteTitle}</strong></p>`;
+
     const created = await createPmTask(params.pmUserId, {
-      projectId: params.projectId,
+      projectId: projectId,
       taskName: taskNameForPm(box, params.noteTitle),
-      description:
-        box.source === 'frontmatter'
-          ? `<p>From Synapse note <strong>${params.noteTitle}</strong> (YAML todo)</p>`
-          : `<p>From Synapse note <strong>${params.noteTitle}</strong></p>`,
+      description,
       status: statusId,
       priority: params.priorityId,
       parentTaskId: parentTaskId || undefined,
-      ...estimateCreateFields(box),
+      ...estimateFields,
       synapseVaultId: params.vaultId,
       synapseNoteId: params.noteId,
       synapseMarkerId: markerId,
@@ -514,6 +1274,21 @@ export async function pushMissingCheckboxTasksForNote(params: {
     });
 
     if (!created.ok) {
+      const code = (created.data as { code?: string }).code;
+      const data = (created.data as { data?: unknown }).data;
+      if (code === 'SUBTASK_PLANNING_CHOICE_REQUIRED') {
+        throw Object.assign(
+          new Error(
+            created.data.message ||
+              'This parent task is planned or budgeted. Choose how to add subtasks.'
+          ),
+          {
+            status: created.status || 409,
+            code,
+            data,
+          }
+        );
+      }
       result.failed += 1;
       result.errors.push({
         noteId: params.noteId,
@@ -548,12 +1323,24 @@ export async function pushMissingCheckboxTasksForNote(params: {
       text: box.text,
       checked: box.checked,
       taskId,
-      projectId: params.projectId,
+      projectId: projectId,
     });
     links.push({ MarkerId: markerId, Text: box.text, PmTaskId: taskId });
     result.created += 1;
     result.createdTaskIds.push(taskId);
     stack.push({ indent: box.indent, pmTaskId: taskId });
+  }
+
+  if (params.notePmTaskId && result.updated > 0) {
+    const linksAfter = await linkRowsForNote(params.noteId);
+    await maybeRedistributeSyncedChildren({
+      pmUserId: params.pmUserId,
+      noteId: params.noteId,
+      noteTitle: params.noteTitle,
+      parentTaskId: params.notePmTaskId,
+      candidates,
+      links: linksAfter,
+    });
   }
 
   return { ...result, bodyMarkdown: body };
@@ -570,6 +1357,10 @@ export async function pushMissingCheckboxTasks(params: {
   organizationId: number;
   /** When set, only this note is processed */
   noteId?: number;
+  /** Forwarded to note pushes when parents are planned/budgeted. */
+  subtaskPlanningAction?: SubtaskPlanningAction;
+  /** Note-scoped only: delete or detach Myelin children removed from the note. */
+  removedSubtaskAction?: RemovedSubtaskAction;
   onProgress?: (p: PushProgress) => void | Promise<void>;
 }): Promise<PushMissingResult> {
   const report = async (p: PushProgress) => {
@@ -592,13 +1383,16 @@ export async function pushMissingCheckboxTasks(params: {
   );
 
   const noteSql = params.noteId
-    ? 'SELECT Id, Title, Path, BodyMarkdown, Visibility, PmTaskId FROM Notes WHERE VaultId = ? AND Id = ? AND DeletedAt IS NULL'
-    : 'SELECT Id, Title, Path, BodyMarkdown, Visibility, PmTaskId FROM Notes WHERE VaultId = ? AND DeletedAt IS NULL ORDER BY Path ASC';
+    ? 'SELECT Id, Title, Path, BodyMarkdown, Visibility, PmTaskId, PmProjectId FROM Notes WHERE VaultId = ? AND Id = ? AND DeletedAt IS NULL'
+    : 'SELECT Id, Title, Path, BodyMarkdown, Visibility, PmTaskId, PmProjectId FROM Notes WHERE VaultId = ? AND DeletedAt IS NULL ORDER BY Path ASC';
   const noteParams = params.noteId ? [params.vaultId, params.noteId] : [params.vaultId];
   const [notes] = await pool.execute<RowDataPacket[]>(noteSql, noteParams);
 
   const result: PushMissingResult = {
     created: 0,
+    updated: 0,
+    deleted: 0,
+    detached: 0,
     skipped: 0,
     failed: 0,
     errors: [],
@@ -647,7 +1441,8 @@ export async function pushMissingCheckboxTasks(params: {
   });
 
   let createDone = 0;
-  const projectTaskIds = await loadProjectTaskIdSet(params.pmUserId, params.projectId);
+  // Per-note project may differ (note linked to a parent in another Myelin project).
+  // pushMissingCheckboxTasksForNote re-resolves and reloads the id set when needed.
 
   for (let ni = 0; ni < notes.length; ni++) {
     const note = notes[ni];
@@ -660,11 +1455,16 @@ export async function pushMissingCheckboxTasks(params: {
       noteVisibility: note.Visibility ? String(note.Visibility) : null,
       bodyMarkdown: String(note.BodyMarkdown || ''),
       notePmTaskId: note.PmTaskId != null ? Number(note.PmTaskId) : null,
+      notePmProjectId: note.PmProjectId != null ? Number(note.PmProjectId) : null,
       pmUserId: params.pmUserId,
       projectId: params.projectId,
       statusList,
       priorityId,
-      projectTaskIds,
+      projectTaskIds: null,
+      subtaskPlanningAction: params.subtaskPlanningAction,
+      // Only ask/apply removed-subtask policy for a single-note push (UI chooser).
+      removedSubtaskAction:
+        params.noteId != null ? params.removedSubtaskAction : undefined,
       onItem: async (label) => {
         createDone += 1;
         await report({
@@ -680,6 +1480,9 @@ export async function pushMissingCheckboxTasks(params: {
     });
 
     result.created += noteResult.created;
+    result.updated += noteResult.updated;
+    result.deleted += noteResult.deleted;
+    result.detached += noteResult.detached;
     result.skipped += noteResult.skipped;
     result.failed += noteResult.failed;
     result.errors.push(...noteResult.errors);
@@ -710,6 +1513,8 @@ export async function pushSingleCheckboxTask(params: {
   pmUserId: number;
   projectId: number;
   organizationId: number;
+  /** Required when Myelin returns SUBTASK_PLANNING_CHOICE_REQUIRED for a nested create. */
+  subtaskPlanningAction?: SubtaskPlanningAction;
 }): Promise<{
   markerId: string;
   pmTaskId: number;
@@ -730,6 +1535,13 @@ export async function pushSingleCheckboxTask(params: {
   const originalBody = body;
   const noteTitle = String(note.Title);
   const notePmTaskId = note.PmTaskId != null ? Number(note.PmTaskId) : null;
+  const projectId = await resolveNotePushProjectId({
+    pmUserId: params.pmUserId,
+    noteId: params.noteId,
+    notePmTaskId,
+    notePmProjectId: note.PmProjectId != null ? Number(note.PmProjectId) : null,
+    vaultProjectId: params.projectId,
+  });
 
   const ensuredFm = ensureFrontmatterTodoIds(body);
   if (ensuredFm.changed) body = ensuredFm.markdown;
@@ -788,7 +1600,7 @@ export async function pushSingleCheckboxTask(params: {
       status: 400,
     });
   }
-  const projectTaskIds = await loadProjectTaskIdSet(params.pmUserId, params.projectId);
+  const projectTaskIds = await loadProjectTaskIdSet(params.pmUserId, projectId);
   const synapseNoteUrl = buildSynapseNoteUrl(params.vaultId, params.noteId);
   let parentTaskId: number | null = notePmTaskId;
   let createdAny = false;
@@ -818,7 +1630,7 @@ export async function pushSingleCheckboxTask(params: {
             text: box.text,
             checked: box.checked,
             taskId: existing.PmTaskId,
-            projectId: params.projectId,
+            projectId,
           });
           if (existing.MarkerId !== markerId) {
             await clearCheckboxPmLink(params.noteId, existing.MarkerId);
@@ -843,29 +1655,77 @@ export async function pushSingleCheckboxTask(params: {
     }
 
     const sprintId = await vaultDefaultSprintId(params.vaultId);
-    const created = await createPmTask(params.pmUserId, {
-      projectId: params.projectId,
-      taskName: taskNameForPm(box, noteTitle),
-      description:
-        box.source === 'frontmatter'
-          ? `<p>From Synapse note <strong>${noteTitle}</strong> (YAML todo)</p>`
-          : `<p>From Synapse note <strong>${noteTitle}</strong></p>`,
-      status: statusId,
-      priority: priorityId,
-      parentTaskId: parentTaskId || undefined,
-      ...estimateCreateFields(box),
-      synapseVaultId: params.vaultId,
-      synapseNoteId: params.noteId,
-      synapseMarkerId: markerId,
-      synapseNoteUrl,
-      sprintId,
-    });
-    if (!created.ok) {
-      throw Object.assign(new Error(created.data.message || 'Failed to create PM task'), {
-        status: created.status,
+    const estimateFields = estimateCreateFields(box);
+    let taskId: number | null = null;
+
+    if (parentTaskId && params.subtaskPlanningAction) {
+      if (
+        params.subtaskPlanningAction === 'distribute' &&
+        (estimateFields.estimatedHours == null || !Number.isFinite(estimateFields.estimatedHours))
+      ) {
+        throw Object.assign(
+          new Error(
+            'Distribute requires estimate hours on each checkbox. Set hours on the note tasks, then retry.'
+          ),
+          { status: 400, code: 'SUBTASK_HOURS_MISMATCH' }
+        );
+      }
+      const batch = await createPmSubtasksBatch(params.pmUserId, parentTaskId, {
+        subtaskPlanningAction: params.subtaskPlanningAction,
+        subtasks: [
+          {
+            taskName: taskNameForPm(box, noteTitle),
+            description:
+              box.source === 'frontmatter'
+                ? `<p>From Synapse note <strong>${noteTitle}</strong> (YAML todo)</p>`
+                : `<p>From Synapse note <strong>${noteTitle}</strong></p>`,
+            status: statusId,
+            priority: priorityId,
+            estimatedHours: estimateFields.estimatedHours ?? null,
+            synapseVaultId: params.vaultId,
+            synapseNoteId: params.noteId,
+            synapseMarkerId: markerId,
+            synapseNoteUrl,
+          },
+        ],
+        sprintId,
       });
+      if (!batch.ok) {
+        throw Object.assign(new Error(batch.data.message || 'Failed to create PM subtask'), {
+          status: batch.status,
+          code: (batch.data as { code?: string }).code,
+          data: (batch.data as { data?: unknown }).data,
+        });
+      }
+      taskId = Number(batch.data.data?.children?.[0]?.Id) || null;
+    } else {
+      const created = await createPmTask(params.pmUserId, {
+        projectId,
+        taskName: taskNameForPm(box, noteTitle),
+        description:
+          box.source === 'frontmatter'
+            ? `<p>From Synapse note <strong>${noteTitle}</strong> (YAML todo)</p>`
+            : `<p>From Synapse note <strong>${noteTitle}</strong></p>`,
+        status: statusId,
+        priority: priorityId,
+        parentTaskId: parentTaskId || undefined,
+        ...estimateFields,
+        synapseVaultId: params.vaultId,
+        synapseNoteId: params.noteId,
+        synapseMarkerId: markerId,
+        synapseNoteUrl,
+        sprintId,
+      });
+      if (!created.ok) {
+        throw Object.assign(new Error(created.data.message || 'Failed to create PM task'), {
+          status: created.status,
+          code: (created.data as { code?: string }).code,
+          data: (created.data as { data?: unknown }).data,
+        });
+      }
+      taskId = pickTaskId(created.data);
     }
-    const taskId = pickTaskId(created.data);
+
     if (!taskId) {
       throw Object.assign(new Error('PM did not return task id'), { status: 500 });
     }
@@ -875,7 +1735,7 @@ export async function pushSingleCheckboxTask(params: {
       text: box.text,
       checked: box.checked,
       taskId,
-      projectId: params.projectId,
+      projectId,
     });
     links.push({ MarkerId: markerId, Text: box.text, PmTaskId: taskId });
     parentTaskId = taskId;
@@ -901,10 +1761,10 @@ export async function pushSingleCheckboxTask(params: {
   return {
     markerId: target.markerId,
     pmTaskId: targetTaskId,
-    pmProjectId: params.projectId,
+    pmProjectId: projectId,
     /** Always return current body so the editor can pick up markers. */
     bodyMarkdown: body,
-    openUrl: buildPmTaskOpenUrl(params.projectId, targetTaskId),
+    openUrl: buildPmTaskOpenUrl(projectId, targetTaskId),
     alreadyLinked: !createdAny,
   };
 }

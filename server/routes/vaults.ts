@@ -92,6 +92,7 @@ import {
 import {
   autoLinkCheckboxesByDescription,
   linkCheckboxToPmTask,
+  linkNoteToPmTask,
   listLinkablePmTasksForVault,
   unlinkCheckboxFromPmTask,
 } from '../services/linkCheckboxTask';
@@ -213,10 +214,17 @@ function parseBoardJson(raw: unknown): string | null {
   return null;
 }
 
-function pmFail(res: Response, status: number, message: string) {
+function pmFail(
+  res: Response,
+  status: number,
+  message: string,
+  extra?: { code?: string; data?: unknown }
+) {
   return res.status(status).json({
     success: false,
     message,
+    ...(extra?.code ? { code: extra.code } : {}),
+    ...(extra?.data !== undefined ? { data: extra.data } : {}),
     ...(status === 401 ? { reauth: true } : {}),
   });
 }
@@ -2967,6 +2975,7 @@ router.post('/:vaultId/notes/:noteId/checkboxes/push', async (req: AuthRequest, 
 
   const schema = z.object({
     index: z.coerce.number().int().min(0),
+    subtaskPlanningAction: z.enum(['keep', 'distribute', 'rollup']).optional(),
   });
   const parsed = schema.safeParse(req.body);
   if (!parsed.success) {
@@ -2990,6 +2999,7 @@ router.post('/:vaultId/notes/:noteId/checkboxes/push', async (req: AuthRequest, 
       pmUserId: req.user!.userId,
       projectId,
       organizationId: orgId,
+      subtaskPlanningAction: parsed.data.subtaskPlanningAction,
     });
     if (data.alreadyLinked) {
       return res.status(200).json({
@@ -3000,10 +3010,13 @@ router.post('/:vaultId/notes/:noteId/checkboxes/push', async (req: AuthRequest, 
     }
     res.json({ success: true, data });
   } catch (error: unknown) {
-    const err = error as { status?: number; message?: string };
+    const err = error as { status?: number; message?: string; code?: string; data?: unknown };
     const status = err.status || 500;
     if (status >= 500) logger.error('Checkbox push failed', { error });
-    return pmFail(res, status, err.message || 'Failed to create Myelin task');
+    return pmFail(res, status, err.message || 'Failed to create Myelin task', {
+      code: err.code,
+      data: err.data,
+    });
   }
 });
 
@@ -3207,9 +3220,12 @@ router.post('/:vaultId/notes/:noteId/push-task', async (req: AuthRequest, res: R
   const schema = z.object({
     /** Also create missing checkbox tasks as subtasks of the note task */
     withCheckboxes: z.boolean().optional(),
+    subtaskPlanningAction: z.enum(['keep', 'distribute', 'rollup']).optional(),
   });
   const parsed = schema.safeParse(req.body || {});
   const withCheckboxes = Boolean(parsed.success && parsed.data.withCheckboxes);
+  const subtaskPlanningAction =
+    parsed.success ? parsed.data.subtaskPlanningAction : undefined;
 
   try {
     const noteTask = await pushNoteAsPmTask({
@@ -3228,6 +3244,7 @@ router.post('/:vaultId/notes/:noteId/push-task', async (req: AuthRequest, res: R
         pmUserId: req.user!.userId,
         projectId,
         organizationId: orgId,
+        subtaskPlanningAction,
       });
     }
 
@@ -3240,10 +3257,68 @@ router.post('/:vaultId/notes/:noteId/push-task', async (req: AuthRequest, res: R
       },
     });
   } catch (error: unknown) {
-    const err = error as { status?: number; message?: string };
+    const err = error as { status?: number; message?: string; code?: string; data?: unknown };
     const status = err.status || 500;
     if (status >= 500) logger.error('Note task push failed', { error });
-    return pmFail(res, status, err.message || 'Failed to create note task');
+    return pmFail(res, status, err.message || 'Failed to create note task', {
+      code: err.code,
+      data: err.data,
+    });
+  }
+});
+
+/** Associate an existing Synapse-free PM task with the note itself. */
+router.post('/:vaultId/notes/:noteId/link-pm', async (req: AuthRequest, res: Response) => {
+  const vault = await editableVault(Number(req.params.vaultId), req.user!.userId);
+  if (!vault) return res.status(404).json({ success: false, message: 'Vault not found' });
+  const [hubCheck] = await pool.execute<RowDataPacket[]>(
+    'SELECT Path, BodyMarkdown FROM Notes WHERE Id = ? AND VaultId = ?',
+    [req.params.noteId, vault.Id]
+  );
+  if (hubCheck[0] && overviewNoteRow(hubCheck[0] as Record<string, unknown>)) {
+    return res.status(403).json({ success: false, message: overviewPullOnlyMessage() });
+  }
+
+  const schema = z.object({
+    pmTaskId: z.coerce.number().int().positive(),
+    pmProjectId: z.coerce.number().int().positive().optional(),
+  });
+  const parsed = schema.safeParse(req.body);
+  if (!parsed.success) {
+    return res.status(400).json({ success: false, message: 'pmTaskId required' });
+  }
+
+  const defaultProjectId = Number(vault.PmProjectId);
+  const orgId = Number(vault.PmOrganizationId);
+  if (!defaultProjectId || !orgId) {
+    return res.status(400).json({
+      success: false,
+      message: 'Link or create a Myelin project on this vault first',
+    });
+  }
+
+  const pmProjectId = parsed.data.pmProjectId || defaultProjectId;
+
+  try {
+    const data = await linkNoteToPmTask({
+      vaultId: Number(vault.Id),
+      noteId: Number(req.params.noteId),
+      pmTaskId: parsed.data.pmTaskId,
+      pmProjectId,
+      pmUserId: req.user!.userId,
+      defaultProjectId,
+    });
+    res.json({ success: true, data });
+  } catch (error: unknown) {
+    const err = error as { status?: number; message?: string; data?: unknown };
+    const status = err.status || 500;
+    if (status >= 500) logger.error('Note PM link failed', { error });
+    return res.status(status).json({
+      success: false,
+      message: err.message || 'Failed to link Myelin task',
+      ...(status === 401 ? { reauth: true } : {}),
+      ...(err.data ? { data: err.data } : {}),
+    });
   }
 });
 
@@ -3263,6 +3338,12 @@ router.post(
       });
     }
 
+    const schema = z.object({
+      subtaskPlanningAction: z.enum(['keep', 'distribute', 'rollup']).optional(),
+      removedSubtaskAction: z.enum(['delete', 'detach']).optional(),
+    });
+    const parsed = schema.safeParse(req.body || {});
+
     try {
       const data = await pushMissingCheckboxTasks({
         vaultId: Number(vault.Id),
@@ -3270,6 +3351,8 @@ router.post(
         pmUserId: req.user!.userId,
         projectId,
         organizationId: orgId,
+        subtaskPlanningAction: parsed.success ? parsed.data.subtaskPlanningAction : undefined,
+        removedSubtaskAction: parsed.success ? parsed.data.removedSubtaskAction : undefined,
       });
       res.json({
         success: true,
@@ -3279,10 +3362,13 @@ router.post(
         },
       });
     } catch (error: unknown) {
-      const err = error as { status?: number; message?: string };
+      const err = error as { status?: number; message?: string; code?: string; data?: unknown };
       const status = err.status || 500;
       if (status >= 500) logger.error('Note checkbox bulk push failed', { error });
-      return pmFail(res, status, err.message || 'Bulk push failed');
+      return pmFail(res, status, err.message || 'Bulk push failed', {
+        code: err.code,
+        data: err.data,
+      });
     }
   }
 );
@@ -3465,14 +3551,6 @@ router.patch('/:vaultId/notes/:noteId/checkboxes', async (req: AuthRequest, res:
       statusTone,
       updatedAt: noteUpdatedAtIso(freshRows[0]?.UpdatedAt),
     },
-  });
-});
-
-router.post('/:vaultId/notes/:noteId/push-task', async (req: AuthRequest, res: Response) => {
-  return res.status(410).json({
-    success: false,
-    message:
-      'Pushing a whole note as one task is removed. Use checkbox tasks from vault settings or the note tasks panel.',
   });
 });
 

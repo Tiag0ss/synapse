@@ -334,6 +334,21 @@ export type ChromeMessages = {
   sumEstimatesTitle: string;
   askOllamaTodosTitle: string;
   openNoteTaskMyelin: string;
+  createNoteTask: string;
+  createNoteTaskTitle: string;
+  createNoteTaskNoProject: string;
+  linkOrCreateNoteTaskTitle: string;
+  notePlusSubtasks: string;
+  notePlusSubtasksTitle: string;
+  createNoteSubtasksCount: string;
+  createNoteSubtasksTitle: string;
+  updateNoteSubtasks: string;
+  updateNoteSubtasksCount: string;
+  updateNoteSubtasksTitle: string;
+  removedSubtasksTitle: string;
+  removedSubtasksMessage: string;
+  removedSubtasksDelete: string;
+  removedSubtasksDetach: string;
   fromYamlTodos: string;
   categoryLabel: string;
   estimateLabel: string;
@@ -1135,6 +1150,27 @@ const en: ChromeMessages = {
     'Sum checkbox + YAML todo hours by category into estimate (missing → Other; Total indent 0)',
   askOllamaTodosTitle: 'Ask external Ollama to propose YAML todos (review before save)',
   openNoteTaskMyelin: 'Open note task in Myelin',
+  createNoteTask: 'Create note task',
+  createNoteTaskTitle:
+    'Creates one Myelin task named after this note. Does not create tasks for checkboxes or YAML todos.',
+  createNoteTaskNoProject: 'Link a vault project first',
+  linkOrCreateNoteTaskTitle:
+    'Create a new Myelin task for this note, or link an existing Synapse-free task',
+  notePlusSubtasks: 'Note + Subtasks',
+  notePlusSubtasksTitle:
+    'Creates the note task and Myelin tasks for all unlinked items (checkboxes and YAML todos). Indented checkboxes become nested subtasks; top-level ones nest under the note task.',
+  createNoteSubtasksCount: 'Create subtasks ({count})',
+  createNoteSubtasksTitle:
+    'Create Myelin subtasks under this note task for all unlinked checkboxes and YAML todos. Uses the planned-parent flow (keep / distribute / rollup) when required.',
+  updateNoteSubtasks: 'Update subtasks',
+  updateNoteSubtasksCount: 'Update subtasks ({count})',
+  updateNoteSubtasksTitle:
+    'Sync name and hours on linked Myelin children, relink when possible, create any new unlinked checkboxes, and ask what to do with Myelin children removed from this note.',
+  removedSubtasksTitle: 'Removed subtasks',
+  removedSubtasksMessage:
+    '{count} Myelin subtask(s) are no longer in this note: {names}. Delete them in Myelin, or keep them but remove them as subtasks of the note task?',
+  removedSubtasksDelete: 'Delete in Myelin',
+  removedSubtasksDetach: 'Keep and detach',
   fromYamlTodos: 'From YAML frontmatter todos',
   categoryLabel: 'Category',
   estimateLabel: 'Estimate',
@@ -1948,6 +1984,27 @@ const pt: ChromeMessages = {
     'Somar horas de caixas de verificação + todos YAML por categoria na estimativa (em falta → Other; Total indent 0)',
   askOllamaTodosTitle: 'Pedir ao Ollama externo todos YAML propostos (rever antes de guardar)',
   openNoteTaskMyelin: 'Abrir tarefa da nota no Myelin',
+  createNoteTask: 'Criar tarefa da nota',
+  createNoteTaskTitle:
+    'Cria uma tarefa Myelin com o nome desta nota. Não cria tarefas para checkboxes nem YAML todos.',
+  createNoteTaskNoProject: 'Associe primeiro um projecto ao cofre',
+  linkOrCreateNoteTaskTitle:
+    'Criar uma nova tarefa Myelin para esta nota, ou associar uma tarefa existente sem referência Synapse',
+  notePlusSubtasks: 'Nota + subtarefas',
+  notePlusSubtasksTitle:
+    'Cria a tarefa da nota e tarefas Myelin para todos os itens por ligar (checkboxes e YAML todos). Checkboxes indentados tornam-se subtarefas aninhadas; os de topo ficam sob a tarefa da nota.',
+  createNoteSubtasksCount: 'Criar subtarefas ({count})',
+  createNoteSubtasksTitle:
+    'Cria subtarefas Myelin sob a tarefa desta nota para todos os checkboxes e YAML todos por ligar. Usa o fluxo de pai planeado (manter / distribuir / recalcular) quando necessário.',
+  updateNoteSubtasks: 'Actualizar subtarefas',
+  updateNoteSubtasksCount: 'Actualizar subtarefas ({count})',
+  updateNoteSubtasksTitle:
+    'Sincroniza nome e horas nos filhos Myelin já ligados, religa quando possível, cria checkboxes novos por ligar e pergunta o que fazer com filhos Myelin removidos desta nota.',
+  removedSubtasksTitle: 'Subtarefas removidas',
+  removedSubtasksMessage:
+    '{count} subtarefa(s) Myelin já não estão nesta nota: {names}. Apagar no Myelin, ou manter mas remover como subtarefas da tarefa da nota?',
+  removedSubtasksDelete: 'Apagar no Myelin',
+  removedSubtasksDetach: 'Manter e desligar',
   fromYamlTodos: 'Dos todos YAML no frontmatter',
   categoryLabel: 'Categoria',
   estimateLabel: 'Estimativa',
@@ -2764,6 +2821,27 @@ const es: ChromeMessages = {
     'Sumar horas de casillas + todos YAML por categoría en la estimación (faltantes → Other; Total indentación 0)',
   askOllamaTodosTitle: 'Pedir a Ollama externo que proponga todos YAML (revisar antes de guardar)',
   openNoteTaskMyelin: 'Abrir tarea de la nota en Myelin',
+  createNoteTask: 'Crear tarea de la nota',
+  createNoteTaskTitle:
+    'Crea una tarea Myelin con el nombre de esta nota. No crea tareas para casillas ni YAML todos.',
+  createNoteTaskNoProject: 'Vincule primero un proyecto a la bóveda',
+  linkOrCreateNoteTaskTitle:
+    'Crear una nueva tarea Myelin para esta nota, o vincular una tarea existente sin referencia Synapse',
+  notePlusSubtasks: 'Nota + subtareas',
+  notePlusSubtasksTitle:
+    'Crea la tarea de la nota y tareas Myelin para todos los elementos sin vincular (casillas y YAML todos). Las casillas indentadas pasan a ser subtareas anidadas; las de nivel superior quedan bajo la tarea de la nota.',
+  createNoteSubtasksCount: 'Crear subtareas ({count})',
+  createNoteSubtasksTitle:
+    'Crea subtareas Myelin bajo la tarea de esta nota para todas las casillas y YAML todos sin vincular. Usa el flujo de padre planificado (mantener / distribuir / recalcular) cuando haga falta.',
+  updateNoteSubtasks: 'Actualizar subtareas',
+  updateNoteSubtasksCount: 'Actualizar subtareas ({count})',
+  updateNoteSubtasksTitle:
+    'Sincroniza nombre y horas en los hijos Myelin ya vinculados, religa cuando sea posible, crea casillas nuevas sin vincular y pregunta qué hacer con hijos Myelin quitados de esta nota.',
+  removedSubtasksTitle: 'Subtareas eliminadas',
+  removedSubtasksMessage:
+    '{count} subtarea(s) Myelin ya no están en esta nota: {names}. ¿Borrarlas en Myelin, o mantenerlas pero quitarlas como subtareas de la tarea de la nota?',
+  removedSubtasksDelete: 'Borrar en Myelin',
+  removedSubtasksDetach: 'Mantener y desvincular',
   fromYamlTodos: 'Desde todos del frontmatter YAML',
   categoryLabel: 'Categoría',
   estimateLabel: 'Estimación',
@@ -3580,6 +3658,27 @@ const fr: ChromeMessages = {
     'Sommer les heures des cases + todos YAML par catégorie dans l’estimation (manquants → Other ; Total indent 0)',
   askOllamaTodosTitle: 'Demander à Ollama externe de proposer des todos YAML (examiner avant enregistrement)',
   openNoteTaskMyelin: 'Ouvrir la tâche de la note dans Myelin',
+  createNoteTask: 'Créer la tâche de la note',
+  createNoteTaskTitle:
+    'Crée une tâche Myelin nommée d’après cette note. Ne crée pas de tâches pour les cases ni les YAML todos.',
+  createNoteTaskNoProject: 'Liez d’abord un projet au coffre',
+  linkOrCreateNoteTaskTitle:
+    'Créer une nouvelle tâche Myelin pour cette note, ou lier une tâche existante sans référence Synapse',
+  notePlusSubtasks: 'Note + sous-tâches',
+  notePlusSubtasksTitle:
+    'Crée la tâche de la note et des tâches Myelin pour tous les éléments non liés (cases et YAML todos). Les cases indentées deviennent des sous-tâches imbriquées ; celles de premier niveau sont sous la tâche de la note.',
+  createNoteSubtasksCount: 'Créer les sous-tâches ({count})',
+  createNoteSubtasksTitle:
+    'Crée des sous-tâches Myelin sous la tâche de cette note pour toutes les cases et YAML todos non liés. Utilise le flux parent planifié (conserver / distribuer / recalculer) si nécessaire.',
+  updateNoteSubtasks: 'Mettre à jour les sous-tâches',
+  updateNoteSubtasksCount: 'Mettre à jour les sous-tâches ({count})',
+  updateNoteSubtasksTitle:
+    'Synchronise le nom et les heures sur les enfants Myelin déjà liés, religue si possible, crée les nouvelles cases non liées, et demande quoi faire des enfants Myelin retirés de cette note.',
+  removedSubtasksTitle: 'Sous-tâches retirées',
+  removedSubtasksMessage:
+    '{count} sous-tâche(s) Myelin ne sont plus dans cette note : {names}. Les supprimer dans Myelin, ou les garder mais les retirer comme sous-tâches de la tâche de la note ?',
+  removedSubtasksDelete: 'Supprimer dans Myelin',
+  removedSubtasksDetach: 'Garder et détacher',
   fromYamlTodos: 'Depuis les todos du frontmatter YAML',
   categoryLabel: 'Catégorie',
   estimateLabel: 'Estimation',

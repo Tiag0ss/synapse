@@ -145,6 +145,10 @@ export type StatusMessages = {
   linkedMyelinProjectId: string;
   alreadyLinkedAsMyelin: string;
   createdMyelinTask: string;
+  noteAlreadyLinkedAsMyelin: string;
+  createdNoteTask: string;
+  noteTaskCheckboxesSuffix: string;
+  couldNotCreateNoteTask: string;
   linkedToMyelin: string;
   unlinkedFromMyelin: string;
   bulkCreateFailed: string;
@@ -337,12 +341,17 @@ export const statusEn: StatusMessages = {
   linkedMyelinProjectId: 'Linked Myelin project #{id}',
   alreadyLinkedAsMyelin: 'Already linked as Myelin #{id}',
   createdMyelinTask: 'Created Myelin task #{id}',
+  noteAlreadyLinkedAsMyelin: 'Note already linked as Myelin #{id}',
+  createdNoteTask: 'Created note task #{id}',
+  noteTaskCheckboxesSuffix: ' · created {count} checkbox task(s)',
+  couldNotCreateNoteTask: 'Could not create note task',
   linkedToMyelin: 'Linked to Myelin #{id}',
   unlinkedFromMyelin: 'Unlinked from Myelin #{id}',
   bulkCreateFailed: 'Bulk create failed',
   creatingMissingTasks: 'Creating missing tasks…',
   preparingCreateTasks: 'Preparing to create up to {count} task(s)…',
-  bulkCreateSummary: 'Created {created}, skipped {skipped}, failed {failed}',
+  bulkCreateSummary:
+    'Created {created}, updated {updated}, deleted {deleted}, detached {detached}, skipped {skipped}, failed {failed}',
   bulkCreateErrorsSuffix: ' · {count} error(s)',
   grantedRoleToUser: 'Granted {role} to {username}',
   addedUsersAsRole: 'Added {added} user(s) as {role}',
@@ -528,12 +537,17 @@ export const statusPt: StatusMessages = {
   linkedMyelinProjectId: 'Projecto Myelin #{id} associado',
   alreadyLinkedAsMyelin: 'Já associado como Myelin #{id}',
   createdMyelinTask: 'Tarefa Myelin #{id} criada',
+  noteAlreadyLinkedAsMyelin: 'Nota já associada como Myelin #{id}',
+  createdNoteTask: 'Tarefa da nota #{id} criada',
+  noteTaskCheckboxesSuffix: ' · criadas {count} tarefa(s) de checkbox',
+  couldNotCreateNoteTask: 'Não foi possível criar a tarefa da nota',
   linkedToMyelin: 'Associada ao Myelin #{id}',
   unlinkedFromMyelin: 'Desassociada do Myelin #{id}',
   bulkCreateFailed: 'Falha na criação em lote',
   creatingMissingTasks: 'A criar tarefas em falta…',
   preparingCreateTasks: 'A preparar a criação de até {count} tarefa(s)…',
-  bulkCreateSummary: 'Criadas {created}, ignoradas {skipped}, falhadas {failed}',
+  bulkCreateSummary:
+    'Criadas {created}, actualizadas {updated}, apagadas {deleted}, desligadas {detached}, ignoradas {skipped}, falhadas {failed}',
   bulkCreateErrorsSuffix: ' · {count} erro(s)',
   grantedRoleToUser: 'Concedido {role} a {username}',
   addedUsersAsRole: 'Adicionados {added} utilizador(es) como {role}',
@@ -719,12 +733,17 @@ export const statusEs: StatusMessages = {
   linkedMyelinProjectId: 'Proyecto Myelin #{id} vinculado',
   alreadyLinkedAsMyelin: 'Ya vinculado como Myelin #{id}',
   createdMyelinTask: 'Tarea Myelin #{id} creada',
+  noteAlreadyLinkedAsMyelin: 'Nota ya vinculada como Myelin #{id}',
+  createdNoteTask: 'Tarea de la nota #{id} creada',
+  noteTaskCheckboxesSuffix: ' · creadas {count} tarea(s) de casilla',
+  couldNotCreateNoteTask: 'No se pudo crear la tarea de la nota',
   linkedToMyelin: 'Vinculada a Myelin #{id}',
   unlinkedFromMyelin: 'Desvinculada de Myelin #{id}',
   bulkCreateFailed: 'Error en la creación masiva',
   creatingMissingTasks: 'Creando tareas faltantes…',
   preparingCreateTasks: 'Preparando la creación de hasta {count} tarea(s)…',
-  bulkCreateSummary: 'Creadas {created}, omitidas {skipped}, fallidas {failed}',
+  bulkCreateSummary:
+    'Creadas {created}, actualizadas {updated}, borradas {deleted}, desvinculadas {detached}, omitidas {skipped}, fallidas {failed}',
   bulkCreateErrorsSuffix: ' · {count} error(es)',
   grantedRoleToUser: 'Concedido {role} a {username}',
   addedUsersAsRole: 'Añadidos {added} usuario(s) como {role}',
@@ -910,12 +929,17 @@ export const statusFr: StatusMessages = {
   linkedMyelinProjectId: 'Projet Myelin #{id} lié',
   alreadyLinkedAsMyelin: 'Déjà lié comme Myelin #{id}',
   createdMyelinTask: 'Tâche Myelin #{id} créée',
+  noteAlreadyLinkedAsMyelin: 'Note déjà liée comme Myelin #{id}',
+  createdNoteTask: 'Tâche de la note #{id} créée',
+  noteTaskCheckboxesSuffix: ' · {count} tâche(s) de case créée(s)',
+  couldNotCreateNoteTask: 'Impossible de créer la tâche de la note',
   linkedToMyelin: 'Liée à Myelin #{id}',
   unlinkedFromMyelin: 'Déliée de Myelin #{id}',
   bulkCreateFailed: 'Échec de la création en masse',
   creatingMissingTasks: 'Création des tâches manquantes…',
   preparingCreateTasks: 'Préparation de la création jusqu’à {count} tâche(s)…',
-  bulkCreateSummary: 'Créées {created}, ignorées {skipped}, échouées {failed}',
+  bulkCreateSummary:
+    'Créées {created}, mises à jour {updated}, supprimées {deleted}, détachées {detached}, ignorées {skipped}, échouées {failed}',
   bulkCreateErrorsSuffix: ' · {count} erreur(s)',
   grantedRoleToUser: 'Rôle {role} accordé à {username}',
   addedUsersAsRole: '{added} utilisateur(s) ajouté(s) en tant que {role}',

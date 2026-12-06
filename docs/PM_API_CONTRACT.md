@@ -181,6 +181,14 @@ Task fields Synapse uses:
 
 **Link existing (Synapse):** Only tasks with **no** Synapse refs may receive the **first** association (PM fields updated). Synapse lists projects via `GET /api/projects?organizationId=` and may link a checkbox to a task in **any** project in that organization (not only the vault’s linked project). Synapse excludes ids already stored in `NoteCheckboxTasks` / `Notes.PmTaskId`, **except** within the same vault: a task already linked on one note may be linked to additional checkboxes on other notes (Synapse DB only; Synapse fields stay on the primary link).
 
+### Get by id
+
+`GET /api/tasks/{taskId}`
+
+Success: `{ success: true, task: { Id, TaskName, ProjectId, … } }`.
+
+Synapse uses `ProjectId` so checkbox subtasks are created in the **same Myelin project as the note parent task** (which may differ from the vault’s default linked project).
+
 ### Create
 
 `POST /api/tasks`
@@ -195,6 +203,8 @@ Required:
   "priority": 1
 }
 ```
+
+`projectId` must match the parent’s project when `parentTaskId` is set. Synapse resolves it from `GET /api/tasks/{parentTaskId}` rather than always using the vault default.
 
 Optional create fields:
 
@@ -221,6 +231,30 @@ Optional create fields:
 | `unscheduledWork` | Optional. Sent as `true` only when the note explicitly marks unscheduled; missing hours does **not** imply unscheduled. |
 
 Success: `taskId` or `id` or `data.Id`.
+
+**First subtask under a planned/budgeted parent:** `POST /api/tasks` with `parentTaskId` may return `409` with `code: SUBTASK_PLANNING_CHOICE_REQUIRED`. Synapse then creates children via:
+
+`POST /api/tasks/{parentId}/subtasks/batch`
+
+```json
+{
+  "subtaskPlanningAction": "keep" | "distribute" | "rollup",
+  "subtasks": [
+    {
+      "taskName": "…",
+      "estimatedHours": 2,
+      "status": 1,
+      "priority": 1,
+      "synapseVaultId": 1,
+      "synapseNoteId": 2,
+      "synapseMarkerId": "c…",
+      "synapseNoteUrl": "…"
+    }
+  ]
+}
+```
+
+For **keep** (with allocations) and **distribute**, Myelin requires the batch’s child `estimatedHours` to **sum exactly** to the parent allocation pool (or parent estimate). Synapse therefore sends **all sibling checkboxes under that parent in one batch**, not one request per checkbox.
 
 **Sprint assignment after create:** PM create does not accept `sprintId` on the task body. Synapse assigns via:
 
@@ -261,6 +295,46 @@ Partial body. Synapse typically sends:
 ```json
 { "status": 3 }
 ```
+
+When syncing linked checkbox subtasks (Update subtasks), Synapse may also send:
+
+```json
+{
+  "taskName": "Ship docs",
+  "estimatedHours": 2.5,
+  "unscheduledWork": true
+}
+```
+
+When the user chooses to **detach** a Myelin child that was removed from the note:
+
+```json
+{
+  "parentTaskId": null,
+  "clearSynapseLink": true
+}
+```
+
+### Redistribute subtask hours
+
+`POST /api/tasks/{parentId}/subtasks/redistribute`
+
+```json
+{
+  "children": [
+    { "taskId": 10, "estimatedHours": 3 },
+    { "taskId": 11, "estimatedHours": 5 }
+  ]
+}
+```
+
+Child hours must sum exactly to the parent allocation pool (or parent estimate when there are no allocations). Synapse calls this after syncing checkbox hours when the sums still match, so Gantt/child allocations stay aligned with note estimates.
+
+### Delete
+
+`DELETE /api/tasks/{taskId}`
+
+Optional query: `deleteSubtasks=false` keeps descendants and clears their `ParentTaskId`; default deletes descendants too. Synapse uses the default when the user confirms deleting note subtasks that were removed from the markdown.
 
 And optionally backfills (PM uses `COALESCE` so nulls do not clear):
 

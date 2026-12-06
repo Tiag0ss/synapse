@@ -17,6 +17,7 @@ import AiTodosReviewModal, {
   type ExistingTodoSuggestion,
   type ProposedTodoSuggestion,
 } from '@/components/AiTodosReviewModal';
+import ConfirmModal from '@/components/ConfirmModal';
 import LinkOrCreatePmTaskModal from '@/components/LinkOrCreatePmTaskModal';
 import { useI18n } from '@/lib/i18n/provider';
 
@@ -119,6 +120,18 @@ export default function NoteTasksPanel({
   const [aiProposed, setAiProposed] = useState<ProposedTodoSuggestion[]>([]);
   const [aiEnabled, setAiEnabled] = useState(false);
   const [chooserItem, setChooserItem] = useState<NoteTaskItem | null>(null);
+  const [noteChooserOpen, setNoteChooserOpen] = useState(false);
+  const [planningChoiceItem, setPlanningChoiceItem] = useState<NoteTaskItem | null>(null);
+  /** Bulk Note + Subtasks waiting on keep/distribute/rollup for a planned parent. */
+  const [planningBulkPending, setPlanningBulkPending] = useState(false);
+  const [planningParentHours, setPlanningParentHours] = useState<number | null>(null);
+  const [planningHasAllocations, setPlanningHasAllocations] = useState(false);
+  const [removedSubtasksPending, setRemovedSubtasksPending] = useState<
+    Array<{ taskId: number; taskName: string }> | null
+  >(null);
+  const [pendingRemovedAction, setPendingRemovedAction] = useState<
+    'delete' | 'detach' | undefined
+  >(undefined);
   const bodyRef = useRef(body);
   bodyRef.current = body;
 
@@ -344,7 +357,10 @@ export default function NoteTasksPanel({
     }
   };
 
-  const createTask = async (item: NoteTaskItem) => {
+  const createTask = async (
+    item: NoteTaskItem,
+    subtaskPlanningAction?: 'keep' | 'distribute' | 'rollup'
+  ) => {
     if (!hasProject) {
       onStatus?.(t('status.linkMyelinInVaultSettings'));
       return;
@@ -353,16 +369,34 @@ export default function NoteTasksPanel({
       onStatus?.(t('status.saveBeforeCreatingTasks'));
       return;
     }
+    if (subtaskPlanningAction === 'distribute') {
+      const hours = item.estimateHours;
+      if (hours == null || !Number.isFinite(hours)) {
+        onStatus?.(
+          'Distribute requires hours on this checkbox. Set estimate hours on the note task, then retry.'
+        );
+        return;
+      }
+      if (planningParentHours != null && Math.abs(hours - planningParentHours) > 0.01) {
+        onStatus?.(
+          `Distribute requires checkbox hours to match the parent total (${planningParentHours}h). This checkbox has ${hours}h.`
+        );
+        return;
+      }
+    }
     setBusy(true);
     try {
       const res = await fetch(`/api/vaults/${vaultId}/notes/${noteId}/checkboxes/push`, {
         method: 'POST',
         credentials: 'include',
         headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ index: item.index }),
+        body: JSON.stringify({
+          index: item.index,
+          ...(subtaskPlanningAction ? { subtaskPlanningAction } : {}),
+        }),
       });
       const data = await res.json();
-      if (res.ok || (res.status === 409 && data.data?.pmTaskId)) {
+      if (res.ok || (res.status === 409 && data.data?.pmTaskId && data.code !== 'SUBTASK_PLANNING_CHOICE_REQUIRED')) {
         applyBodyFromServer(data.data?.bodyMarkdown);
         onStatus?.(
           res.ok && !data.data?.alreadyLinked
@@ -370,10 +404,177 @@ export default function NoteTasksPanel({
             : t('status.alreadyLinkedAsMyelin', { id: data.data.pmTaskId })
         );
         setChooserItem(null);
+        setPlanningChoiceItem(null);
+        setPlanningParentHours(null);
+        setPlanningHasAllocations(false);
         await load();
+      } else if (res.status === 409 && data.code === 'SUBTASK_PLANNING_CHOICE_REQUIRED') {
+        setPlanningChoiceItem(item);
+        setPlanningParentHours(
+          data.data?.estimatedHours != null ? Number(data.data.estimatedHours) : null
+        );
+        setPlanningHasAllocations(Boolean(data.data?.hasAllocations));
+        onStatus?.(
+          data.message ||
+            'This parent task is planned or budgeted. Choose how to add subtasks.'
+        );
       } else {
         if (data.reauth) setNeedsReauth(true);
         onStatus?.(data.message || t('status.couldNotCreateTask'));
+      }
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  const createNoteTask = async (
+    withCheckboxes: boolean,
+    subtaskPlanningAction?: 'keep' | 'distribute' | 'rollup',
+    removedSubtaskAction?: 'delete' | 'detach'
+  ) => {
+    if (!hasProject) {
+      onStatus?.(t('status.linkMyelinInVaultSettings'));
+      return;
+    }
+    if (!(await ensureSaved())) {
+      onStatus?.(t('status.saveBeforeCreatingTasks'));
+      return;
+    }
+    if (withCheckboxes && subtaskPlanningAction === 'distribute') {
+      const missingHours = items.filter(
+        (i) => !i.pmTaskId && !i.checked && (i.estimateHours == null || !Number.isFinite(i.estimateHours))
+      );
+      if (missingHours.length > 0) {
+        onStatus?.(
+          'Distribute requires hours on every unlinked checkbox. Set estimate hours, then retry.'
+        );
+        return;
+      }
+    }
+    const resolvedRemovedAction = removedSubtaskAction ?? pendingRemovedAction;
+    setBusy(true);
+    try {
+      // Note already linked → only push missing checkboxes (same planning-aware path).
+      const usePushMissing = withCheckboxes && notePmTaskId != null;
+      const res = await fetch(
+        usePushMissing
+          ? `/api/vaults/${vaultId}/notes/${noteId}/checkboxes/push-missing`
+          : `/api/vaults/${vaultId}/notes/${noteId}/push-task`,
+        {
+          method: 'POST',
+          credentials: 'include',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify(
+            usePushMissing
+              ? {
+                  ...(subtaskPlanningAction ? { subtaskPlanningAction } : {}),
+                  ...(resolvedRemovedAction
+                    ? { removedSubtaskAction: resolvedRemovedAction }
+                    : {}),
+                }
+              : {
+                  withCheckboxes,
+                  ...(subtaskPlanningAction ? { subtaskPlanningAction } : {}),
+                }
+          ),
+        }
+      );
+      const data = await res.json();
+      if (res.ok) {
+        applyBodyFromServer(data.data?.bodyMarkdown);
+        if (usePushMissing) {
+          onStatus?.(
+            t('status.bulkCreateSummary', {
+              created: data.data?.created ?? 0,
+              updated: data.data?.updated ?? 0,
+              deleted: data.data?.deleted ?? 0,
+              detached: data.data?.detached ?? 0,
+              skipped: data.data?.skipped ?? 0,
+              failed: data.data?.failed ?? 0,
+            }) +
+              (data.data?.errors?.length
+                ? t('status.bulkCreateErrorsSuffix', { count: data.data.errors.length })
+                : '')
+          );
+        } else {
+          const created = data.data?.checkboxes?.created;
+          const base = data.data?.alreadyLinked
+            ? t('status.noteAlreadyLinkedAsMyelin', { id: data.data.pmTaskId })
+            : t('status.createdNoteTask', { id: data.data.pmTaskId });
+          const suffix =
+            created != null
+              ? t('status.noteTaskCheckboxesSuffix', { count: created })
+              : '';
+          onStatus?.(`${base}${suffix}`);
+        }
+        setNoteChooserOpen(false);
+        setPlanningBulkPending(false);
+        setPlanningChoiceItem(null);
+        setPlanningParentHours(null);
+        setPlanningHasAllocations(false);
+        setRemovedSubtasksPending(null);
+        setPendingRemovedAction(undefined);
+        await load();
+      } else if (res.status === 409 && data.code === 'REMOVED_SUBTASKS_CHOICE_REQUIRED') {
+        const removed = Array.isArray(data.data?.removed)
+          ? (data.data.removed as Array<{ taskId?: number; taskName?: string }>)
+              .map((r) => ({
+                taskId: Number(r.taskId),
+                taskName: String(r.taskName || `#${r.taskId}`),
+              }))
+              .filter((r) => Number.isFinite(r.taskId) && r.taskId > 0)
+          : [];
+        setRemovedSubtasksPending(removed);
+        onStatus?.(data.message || t('chrome.removedSubtasksTitle'));
+      } else if (res.status === 409 && data.code === 'SUBTASK_PLANNING_CHOICE_REQUIRED') {
+        setPlanningBulkPending(true);
+        setPlanningChoiceItem(null);
+        setPlanningParentHours(
+          data.data?.estimatedHours != null ? Number(data.data.estimatedHours) : null
+        );
+        setPlanningHasAllocations(Boolean(data.data?.hasAllocations));
+        onStatus?.(
+          data.message ||
+            'This parent task is planned or budgeted. Choose how to add subtasks.'
+        );
+      } else {
+        if (data.reauth) setNeedsReauth(true);
+        onStatus?.(data.message || t('status.couldNotCreateNoteTask'));
+      }
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  const linkNoteTask = async (pmTaskId: number, pmProjectId: number) => {
+    if (!hasProject) {
+      onStatus?.(t('status.linkMyelinInVaultSettings'));
+      return;
+    }
+    if (!(await ensureSaved())) {
+      onStatus?.(t('status.saveBeforeLinkingTasks'));
+      return;
+    }
+    setBusy(true);
+    try {
+      const res = await fetch(`/api/vaults/${vaultId}/notes/${noteId}/link-pm`, {
+        method: 'POST',
+        credentials: 'include',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ pmTaskId, pmProjectId }),
+      });
+      const data = await res.json();
+      if (res.ok || (res.status === 409 && data.data?.pmTaskId)) {
+        onStatus?.(
+          res.ok
+            ? t('status.linkedToMyelin', { id: data.data?.pmTaskId ?? pmTaskId })
+            : t('status.noteAlreadyLinkedAsMyelin', { id: data.data?.pmTaskId ?? pmTaskId })
+        );
+        setNoteChooserOpen(false);
+        await load();
+      } else {
+        if (data.reauth) setNeedsReauth(true);
+        onStatus?.(data.message || t('status.couldNotLinkTask'));
       }
     } finally {
       setBusy(false);
@@ -637,15 +838,76 @@ export default function NoteTasksPanel({
         </p>
         <div className="flex flex-wrap items-center gap-1.5">
           {notePmTaskId ? (
-            <a
-              href={noteOpenUrl || '#'}
-              target="_blank"
-              rel="noreferrer"
-              className="btn-ghost py-1 text-[11px] no-underline"
-              title={t('chrome.openNoteTaskMyelin')}
-            >
-              Myelin #{notePmTaskId}
-            </a>
+            <>
+              <a
+                href={noteOpenUrl || '#'}
+                target="_blank"
+                rel="noreferrer"
+                className="btn-ghost py-1 text-[11px] no-underline"
+                title={t('chrome.openNoteTaskMyelin')}
+              >
+                Myelin #{notePmTaskId}
+              </a>
+              {!readOnly && (
+                <button
+                  type="button"
+                  className="btn-primary py-1 text-[11px]"
+                  disabled={busy || !hasProject}
+                  title={
+                    hasProject
+                      ? items.some((i) => i.pmTaskId) || missingCount === 0
+                        ? t('chrome.updateNoteSubtasksTitle')
+                        : t('chrome.createNoteSubtasksTitle')
+                      : t('chrome.createNoteTaskNoProject')
+                  }
+                  onClick={() => {
+                    // Linked children (or hours-only sync) → keep; first create may need planning chooser.
+                    if (items.some((i) => i.pmTaskId) || missingCount === 0) {
+                      void createNoteTask(true, 'keep');
+                    } else {
+                      void createNoteTask(true);
+                    }
+                  }}
+                >
+                  {items.some((i) => i.pmTaskId) || missingCount === 0
+                    ? missingCount > 0
+                      ? t('chrome.updateNoteSubtasksCount', { count: missingCount })
+                      : t('chrome.updateNoteSubtasks')
+                    : t('chrome.createNoteSubtasksCount', { count: missingCount })}
+                </button>
+              )}
+            </>
+          ) : !readOnly ? (
+            <>
+              <button
+                type="button"
+                className="btn-primary py-1 text-[11px]"
+                disabled={busy || !hasProject}
+                title={
+                  hasProject
+                    ? t('chrome.linkOrCreateNoteTaskTitle')
+                    : t('chrome.createNoteTaskNoProject')
+                }
+                onClick={() => setNoteChooserOpen(true)}
+              >
+                {t('chrome.linkCreate')}
+              </button>
+              {items.length > 0 && (
+                <button
+                  type="button"
+                  className="btn-ghost py-1 text-[11px]"
+                  disabled={busy || !hasProject}
+                  title={
+                    hasProject
+                      ? t('chrome.notePlusSubtasksTitle')
+                      : t('chrome.createNoteTaskNoProject')
+                  }
+                  onClick={() => void createNoteTask(true)}
+                >
+                  {t('chrome.notePlusSubtasks')}
+                </button>
+              )}
+            </>
           ) : (
             <span className="text-[11px] text-[var(--muted)]">{t('chrome.noNoteLevelTask')}</span>
           )}
@@ -910,6 +1172,124 @@ export default function NoteTasksPanel({
         if (chooserItem) await linkTask(chooserItem, pmTaskId, pmProjectId);
       }}
     />
+    <LinkOrCreatePmTaskModal
+      open={noteChooserOpen}
+      vaultId={vaultId}
+      checkboxLabel={noteTitle || t('chrome.noteTaskLabel')}
+      busy={busy}
+      onClose={() => {
+        if (!busy) setNoteChooserOpen(false);
+      }}
+      onCreate={async () => {
+        await createNoteTask(false);
+      }}
+      onLink={async (pmTaskId, pmProjectId) => {
+        await linkNoteTask(pmTaskId, pmProjectId);
+      }}
+    />
+    <ConfirmModal
+      open={removedSubtasksPending != null && removedSubtasksPending.length > 0}
+      title={t('chrome.removedSubtasksTitle')}
+      message={t('chrome.removedSubtasksMessage', {
+        count: removedSubtasksPending?.length ?? 0,
+        names: (removedSubtasksPending || []).map((r) => r.taskName).join(', '),
+      })}
+      confirmLabel={t('chrome.removedSubtasksDelete')}
+      altConfirmLabel={t('chrome.removedSubtasksDetach')}
+      cancelLabel={t('common.cancel')}
+      danger
+      onCancel={() => {
+        if (busy) return;
+        setRemovedSubtasksPending(null);
+        setPendingRemovedAction(undefined);
+      }}
+      onAltConfirm={() => {
+        setPendingRemovedAction('detach');
+        setRemovedSubtasksPending(null);
+        void createNoteTask(true, 'keep', 'detach');
+      }}
+      onConfirm={() => {
+        setPendingRemovedAction('delete');
+        setRemovedSubtasksPending(null);
+        void createNoteTask(true, 'keep', 'delete');
+      }}
+    />
+    {(planningChoiceItem || planningBulkPending) && (
+      <div className="fixed inset-0 z-[80] flex items-center justify-center bg-black/50 p-4">
+        <div className="w-full max-w-md rounded-lg border border-[var(--border)] bg-[var(--panel)] p-4 shadow-xl">
+          <h3 className="text-sm font-semibold text-[var(--fg)]">Subtask planning mode</h3>
+          <p className="mt-2 text-xs text-[var(--muted)]">
+            Parent is budgeted or planned
+            {planningParentHours != null ? ` (${planningParentHours}h)` : ''}. Choose how to add
+            {planningBulkPending
+              ? ' the note checkboxes as Myelin subtasks'
+              : ' this checkbox as a Myelin subtask'}
+            . Hours come from the note
+            {planningBulkPending ? ' checkboxes' : ' checkbox'} — set them before choosing
+            Distribute.
+          </p>
+          <div className="mt-3 flex flex-col gap-2">
+            {(
+              [
+                {
+                  action: 'keep' as const,
+                  label: 'Keep current planning',
+                  hint: 'Lock parent budget; do not change Gantt bars.',
+                },
+                {
+                  action: 'distribute' as const,
+                  label: 'Distribute planning',
+                  hint: planningBulkPending
+                    ? 'Unlinked checkbox hours must cover the parent total; split every allocation header.'
+                    : 'Checkbox hours must match the parent total; split every allocation header.',
+                },
+                ...(!planningHasAllocations
+                  ? ([
+                      {
+                        action: 'rollup' as const,
+                        label: 'Recalculate from subtasks (classic)',
+                        hint: 'Parent estimate becomes the sum of children. Not available when the parent already has allocations.',
+                      },
+                    ] as const)
+                  : []),
+              ] as const
+            ).map((option) => (
+              <button
+                key={option.action}
+                type="button"
+                disabled={busy}
+                className="rounded-md border border-[var(--border)] px-3 py-2 text-left hover:bg-[var(--hover)] disabled:opacity-50"
+                onClick={() => {
+                  if (planningBulkPending) {
+                    void createNoteTask(true, option.action);
+                  } else if (planningChoiceItem) {
+                    void createTask(planningChoiceItem, option.action);
+                  }
+                }}
+              >
+                <span className="block text-sm font-medium text-[var(--fg)]">{option.label}</span>
+                <span className="block text-[10px] text-[var(--muted)]">{option.hint}</span>
+              </button>
+            ))}
+          </div>
+          <div className="mt-3 flex justify-end">
+            <button
+              type="button"
+              disabled={busy}
+              className="text-xs text-[var(--muted)] hover:text-[var(--fg)]"
+              onClick={() => {
+                setPlanningChoiceItem(null);
+                setPlanningBulkPending(false);
+                setPlanningParentHours(null);
+                setPlanningHasAllocations(false);
+              }}
+            >
+              Cancel
+            </button>
+          </div>
+        </div>
+      </div>
+    )}
     </>
   );
 }
